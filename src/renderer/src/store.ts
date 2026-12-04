@@ -636,7 +636,8 @@ function currentTabIndex(
  * null（置灰，随 Git 解析器口径）。
  */
 export function resolveTerminalTarget(
-  s: Pick<AppState, 'tasks' | 'activeTaskId' | 'projects' | 'selectedProjectId' | 'sshActive' | 'sshConsoleCid'>
+  s: Pick<AppState, 'tasks' | 'activeTaskId' | 'projects' | 'selectedProjectId' | 'sshActive' | 'sshConsoleCid'> &
+    Partial<Pick<AppState, 'gitActive' | 'gitPanel' | 'reviewActive' | 'reviewState' | 'activeTermLocalId' | 'termLocals'>>
 ): { kind: 'local'; projectId: string } | { kind: 'ssh'; connectionId: string; dir?: string } | null {
   if (s.sshActive) return s.sshConsoleCid !== null ? { kind: 'ssh', connectionId: s.sshConsoleCid } : null
   const fromProject = (pid: string, dir?: string): { kind: 'local'; projectId: string } | { kind: 'ssh'; connectionId: string; dir?: string } | null => {
@@ -645,6 +646,20 @@ export function resolveTerminalTarget(
     return p.connectionId === undefined
       ? { kind: 'local', projectId: p.id }
       : { kind: 'ssh', connectionId: p.connectionId, dir }
+  }
+  if (s.gitActive || s.reviewActive) {
+    const pid = (s.reviewActive ? s.reviewState?.projectId : undefined) ?? s.gitPanel?.projectId ?? null
+    if (pid !== null) {
+      const gitTarget = fromProject(pid, s.reviewActive ? s.reviewState?.cwd : undefined)
+      if (gitTarget !== null) return gitTarget
+    }
+  }
+  if (s.activeTermLocalId !== undefined && s.activeTermLocalId !== null && s.termLocals !== undefined) {
+    const term = s.termLocals.find((x) => x.id === s.activeTermLocalId)
+    if (term !== undefined) {
+      const termTarget = fromProject(term.projectId, term.cwd)
+      if (termTarget !== null) return termTarget
+    }
   }
   const task = s.tasks.find((t) => t.id === s.activeTaskId)
   if (task !== undefined) return fromProject(task.projectId, task.worktreePath ?? task.cwd)
@@ -655,13 +670,23 @@ export function resolveTerminalTarget(
 /**
  * 前台任务（确认单 1.21，桌面提醒的抑制依据）：有活动任务且它在前台可见才返回该 id，
  * 其余一律 null——有浮层遮挡（overlayDepth > 0，收件箱 / 命令面板 / 设置等入了 Esc 栈的浮层）、
- * 设置中心开着、Git / 审查 / SSH 在前台、或没有活动任务。initListeners 据此上报，
+ * 设置中心开着、Git / 审查 / 本机终端 / SSH 在前台、或没有活动任务。initListeners 据此上报，
  * 值变化才发 IPC。
  */
 export function selectForegroundTask(
-  s: Pick<AppState, 'overlayDepth' | 'settingsOpen' | 'gitActive' | 'reviewActive' | 'sshActive' | 'activeTaskId'>
+  s: Pick<AppState, 'overlayDepth' | 'settingsOpen' | 'gitActive' | 'reviewActive' | 'sshActive' | 'activeTaskId'> &
+    Partial<Pick<AppState, 'activeTermLocalId'>>
 ): string | null {
-  if (s.overlayDepth > 0 || s.settingsOpen || s.gitActive || s.reviewActive || s.sshActive) return null
+  if (
+    s.overlayDepth > 0 ||
+    s.settingsOpen ||
+    s.gitActive ||
+    s.reviewActive ||
+    s.sshActive ||
+    (s.activeTermLocalId !== undefined && s.activeTermLocalId !== null)
+  ) {
+    return null
+  }
   return s.activeTaskId
 }
 
@@ -1358,13 +1383,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
       gitPanel: { projectId },
       gitActive: true,
       reviewActive: false,
-      sshActive: false
+      sshActive: false,
+      activeTermLocalId: null
     })
   },
 
   activateGit: () => {
     if (get().gitPanel !== null) {
-      set({ gitActive: true, reviewActive: false, sshActive: false })
+      set({ gitActive: true, reviewActive: false, sshActive: false, activeTermLocalId: null })
     }
   },
 
@@ -1380,13 +1406,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const cur = get().reviewState
     // 同目标幂等激活（不清状态——滚动位置/选中文件在组件里原样）
     if (cur !== null && cur.projectId === projectId && cur.cwd === target) {
-      set({ reviewActive: true, gitActive: false })
+      set({ reviewActive: true, gitActive: false, activeTermLocalId: null })
       return
     }
     const seq = ++reviewSeq
     set({
       reviewActive: true,
       sshActive: false, // v2.1.0：三方互斥
+      activeTermLocalId: null,
 
       reviewState: {
         projectId,
@@ -1423,7 +1450,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   activateReview: () => {
     if (get().reviewState !== null) set({ reviewActive: true, sshActive: false,
-      gitActive: false })
+      gitActive: false, activeTermLocalId: null })
   },
 
   selectReviewFile: async (path) => {
@@ -1586,6 +1613,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           sshActive: true,
           reviewActive: false,
           gitActive: false,
+          activeTermLocalId: null,
           sshSessionDead: false,
           sshDeadCids: get().sshDeadCids.filter((c) => c !== cur)
         })
@@ -1616,7 +1644,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         get().setSshFollowDir(cur, wantDir, 'explicit')
         injectSshBootstrapWhenReady(cur, wantDir)
       }
-      set({ sshActive: true, reviewActive: false, gitActive: false })
+      set({ sshActive: true, reviewActive: false, gitActive: false, activeTermLocalId: null })
       return
     }
     // v2.1.5：切换=换到该连接自己的台——已在运行则直接恢复（不重开、不关旧台）；W6：台=sid
@@ -1626,6 +1654,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         sshActive: true,
         reviewActive: false,
         gitActive: false,
+        activeTermLocalId: null,
         sshSessionDead: get().sshDeadCids.includes(cur)
       })
       if (wantDir !== undefined) {
@@ -1644,6 +1673,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       sshActive: true,
       reviewActive: false,
       gitActive: false,
+      activeTermLocalId: null,
       sshSessionDead: false,
       sshOpenCids: [...opened, sid]
     })
@@ -1820,7 +1850,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   activateSshConsole: () => {
     // v2.1.2：cid 可为 null（SSH 视图空态——无连接时的前台 tab）
     set({ sshActive: true, reviewActive: false,
-      gitActive: false })
+      gitActive: false, activeTermLocalId: null })
   },
 
   // ── 第 2 步 W1 本机终端（确认单 2.1–2.6）─────────────────────────────
@@ -1879,6 +1909,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       sshActive: true,
       reviewActive: false,
       gitActive: false,
+      activeTermLocalId: null,
       sshSessionDead: s.sshDeadCids.includes(connectionId)
     })
   },
@@ -2091,6 +2122,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       reviewActive: false,
       gitActive: false, // v2.0.2：新建任务即切到终端
       sshActive: false, // v2.1.0：三方互斥
+      activeTermLocalId: null,
       recentTaskIds: pushRecent(s.recentTaskIds, task.id) // v2.3.0：新任务即前台，入 MRU
     }))
   },
@@ -2252,6 +2284,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       reviewActive: false,
       gitActive: false,
       sshActive: false,
+      activeTermLocalId: null,
       recentTaskIds: pushRecent(s.recentTaskIds, taskId) // v2.3.0：开 tab 也是一次使用
     })),
 
@@ -2370,7 +2403,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       if (covered) return
       // 合并通知 / 任务已不存在 → 落收件箱。在 SSH 视图下先切回开发视图：与 TabBar 从 SSH
       // 切回任务同一复位（只换前台，SSH 台留存、不断 shell）
-      if (s.sshActive) set({ sshActive: false, reviewActive: false, gitActive: false })
+      if (s.sshActive) set({ sshActive: false, reviewActive: false, gitActive: false, activeTermLocalId: null })
       set({ inboxOpen: true })
       return
     }
@@ -2404,6 +2437,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const item = seq[index]
     if (item.kind === 'task') {
       get().setActive(item.taskId)
+    } else if (item.kind === 'term') {
+      get().activateTermLocal(item.id)
     } else if (item.kind === 'git') {
       // 与 TabBar Git tab 的 onClick 同一分派（合并 tab：reviewState 对得上回审查视图，否则 Git 面板）
       const pid = s.gitPanel?.projectId ?? s.reviewState?.projectId ?? ''

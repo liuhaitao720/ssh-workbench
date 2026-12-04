@@ -34,6 +34,7 @@ type StoreState = ReturnType<typeof useAppStore.getState>
 /** 前台下标推断所需的 store 切片 */
 interface ForegroundInput {
   activeTaskId: string | null
+  activeTermLocalId: string | null
   reviewActive: boolean
   gitActive: boolean
   sshActive: boolean
@@ -42,10 +43,9 @@ interface ForegroundInput {
 
 /**
  * 统一序列里此刻在前台的 tab 下标——aria-selected、roving tabindex 与「谁被滚入可视区」
- * 都以它为准（与 store 里 cycleTab 的当前位置同口径）：
- * SSH 前台按当前台找（零台空态找占位）→ Git / 审查前台找合并 tab → 任务前台找 activeTaskId。
- * 前台是哪一类就只在那一类里找；对不上返回 -1——没有 tab 被选中（3.7：Git / SSH 前台下
- * 任务 tab 不算在前台，哪怕状态不一致也不回落到它），tabIndex 0 落到首个 tab 上（键盘仍进得来）。
+ * 都以它为准（与 store 里 currentTabIndex 的当前位置同口径）：
+ * SSH 前台按当前台找（零台空态找占位）→ Git / 审查前台找合并 tab → 本机终端前台找终端 tab →
+ * 任务前台找 activeTaskId。前台是哪一类就只在那一类里找；对不上返回 -1——没有 tab 被选中。
  */
 function foregroundIndexOf(seq: readonly TabSeqItem[], s: ForegroundInput): number {
   if (s.sshActive) {
@@ -54,6 +54,10 @@ function foregroundIndexOf(seq: readonly TabSeqItem[], s: ForegroundInput): numb
       : seq.findIndex((x) => x.kind === 'ssh-empty')
   }
   if (s.gitActive || s.reviewActive) return seq.findIndex((x) => x.kind === 'git')
+  if (s.activeTermLocalId !== null) {
+    const term = seq.findIndex((x) => x.kind === 'term' && x.id === s.activeTermLocalId)
+    if (term >= 0) return term
+  }
   if (s.activeTaskId !== null) {
     return seq.findIndex((x) => x.kind === 'task' && x.taskId === s.activeTaskId)
   }
@@ -80,6 +84,7 @@ export function TabBar() {
   const gitPanel = useAppStore((s) => s.gitPanel)
   const gitActive = useAppStore((s) => s.gitActive)
   const termLocals = useAppStore((s) => s.termLocals)
+  const activeTermLocalId = useAppStore((s) => s.activeTermLocalId)
   // W6：SSH tab 右键「复制连接开新终端」菜单锚点
   const [sshDupMenu, setSshDupMenu] = useState<{ x: number; y: number; sid: string } | null>(null)
   const sshDupNullBtn = useRef<HTMLButtonElement>(null)
@@ -112,7 +117,14 @@ export function TabBar() {
     () => selectPendingTasks({ tasks, activityMap, attention, answerPendings }).length,
     [tasks, activityMap, attention, answerPendings]
   )
-  const fgIndex = foregroundIndexOf(seq, { activeTaskId, reviewActive, gitActive, sshActive, sshConsoleCid })
+  const fgIndex = foregroundIndexOf(seq, {
+    activeTaskId,
+    activeTermLocalId,
+    reviewActive,
+    gitActive,
+    sshActive,
+    sshConsoleCid
+  })
   // 选择器只取原数组（稳定引用），查找在 memo 里做——tab 多时不必每个 tab 再扫一遍 tasks
   const taskById = useMemo(() => new Map(tasks.map((t) => [t.id, t] as const)), [tasks])
 
@@ -300,12 +312,35 @@ type ScopeConnection =
  * 返回 null——没有「当前作用域」可报。还没有收到过状态事件按 offline（与侧栏服务器行的取法一致）。
  */
 function scopeConnectionOf(
-  s: Pick<StoreState, 'projects' | 'connections' | 'connectionStates'>,
+  s: Pick<
+    StoreState,
+    | 'projects'
+    | 'connections'
+    | 'connectionStates'
+    | 'termLocals'
+    | 'activeTermLocalId'
+    | 'gitActive'
+    | 'gitPanel'
+    | 'reviewActive'
+    | 'reviewState'
+  >,
   tasks: TaskRecord[],
   activeTaskId: string | null
 ): ScopeConnection | null {
+  const foregroundProjectId = s.reviewActive
+    ? s.reviewState?.projectId
+    : s.gitActive
+      ? s.gitPanel?.projectId
+      : s.activeTermLocalId !== null
+        ? s.termLocals.find((x) => x.id === s.activeTermLocalId)?.projectId
+        : undefined
   const task = tasks.find((x) => x.id === activeTaskId)
-  const project = task === undefined ? undefined : s.projects.find((p) => p.id === task.projectId)
+  const project =
+    foregroundProjectId !== undefined
+      ? s.projects.find((p) => p.id === foregroundProjectId)
+      : task === undefined
+        ? undefined
+        : s.projects.find((p) => p.id === task.projectId)
   if (project === undefined) return null
   const cid = project.connectionId
   if (cid === undefined) return { kind: 'local' }
@@ -327,16 +362,43 @@ function CapsuleZone({ pendingCount, inboxOpen, sshActive, capsuleRef }: Capsule
   const projects = useAppStore((s) => s.projects)
   const selectedProjectId = useAppStore((s) => s.selectedProjectId)
   const gitPanel = useAppStore((s) => s.gitPanel)
+  const gitActive = useAppStore((s) => s.gitActive)
+  const reviewState = useAppStore((s) => s.reviewState)
+  const reviewActive = useAppStore((s) => s.reviewActive)
+  const termLocals = useAppStore((s) => s.termLocals)
+  const activeTermLocalId = useAppStore((s) => s.activeTermLocalId)
   const tasks = useAppStore((s) => s.tasks)
   const activeTaskId = useAppStore((s) => s.activeTaskId)
   const connections = useAppStore((s) => s.connections)
   const connectionStates = useAppStore((s) => s.connectionStates)
 
   const gitDisabled =
-    resolveGitWorkbenchTarget({ projects, selectedProjectId, gitPanel, tasks, activeTaskId }) === null
+    resolveGitWorkbenchTarget({
+      projects,
+      selectedProjectId,
+      gitPanel,
+      tasks,
+      activeTaskId,
+      activeTermLocalId,
+      termLocals
+    }) === null
   const scope = sshActive
     ? null
-    : scopeConnectionOf({ projects, connections, connectionStates }, tasks, activeTaskId)
+    : scopeConnectionOf(
+        {
+          projects,
+          connections,
+          connectionStates,
+          termLocals,
+          activeTermLocalId,
+          gitActive,
+          gitPanel,
+          reviewActive,
+          reviewState
+        },
+        tasks,
+        activeTaskId
+      )
   // 胶囊的「待处理」文字段：独立的键，不从 attention.capsule 模板里抠字（模板一换结构就会碎）。
   // 数字与文字分两段，窄窗口才能只留图标 + 数字（3.5）。现行中英文案都是「数字在前」，
   // 所以拼出来与 attention.capsule {n} 逐字相同（「2 待处理」/「2 pending」）
@@ -349,9 +411,22 @@ function CapsuleZone({ pendingCount, inboxOpen, sshActive, capsuleRef }: Capsule
     openGitWorkbench(useAppStore.getState())
   }
 
-  // 第 2 步 W1（确认单 2.5 / E2）：终端按钮目标解析——SSH 前台=纯 SSH；前台任务=本机/上下文；无前台=选中项目→置灰
+  // 第 2 步 W1（确认单 2.5 / E2）：终端按钮目标解析——SSH 前台=纯 SSH；Git/终端前台=当前上下文；前台任务=本机/上下文；无前台=选中项目→置灰
   const sshConsoleCid = useAppStore((s) => s.sshConsoleCid)
-  const termTarget = resolveTerminalTarget({ tasks, activeTaskId, projects, selectedProjectId, sshActive, sshConsoleCid })
+  const termTarget = resolveTerminalTarget({
+    tasks,
+    activeTaskId,
+    projects,
+    selectedProjectId,
+    sshActive,
+    sshConsoleCid,
+    gitActive,
+    gitPanel,
+    reviewActive,
+    reviewState,
+    activeTermLocalId,
+    termLocals
+  })
   const onTermClick = (): void => {
     if (termTarget === null) return
     const s = useAppStore.getState()
@@ -730,6 +805,7 @@ function TermTab({
   const close = useAppStore((s) => s.closeTermLocal)
   const projectName = projects.find((p) => p.id === record.projectId)?.name
   const label = projectName !== undefined ? `${projectName}-${tr('term.tabSuffix')}` : tr('term.tabSuffix')
+  const title = record.cwd !== '' ? `${label} · ${record.cwd}` : label
   return (
     <div
       role="tab"
@@ -741,7 +817,7 @@ function TermTab({
       tabIndex={tabbable ? 0 : -1}
       onClick={() => activate(record.id)}
       onKeyDown={onKeyDown}
-      title={label}
+      title={title}
       aria-label={label}
     >
       <span className="status-dot" data-visual={record.status === 'running' ? 'idle' : 'exited'} aria-hidden="true" />

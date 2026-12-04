@@ -29,6 +29,20 @@ export type IconName =
   | 'refresh'
   | 'inbox'
   | 'shield'
+  | 'lock'
+  | 'eye'
+  | 'eye-off'
+  | 'minus'
+  | 'sliders'
+  | 'bell'
+  | 'globe'
+  | 'info'
+  | 'package'
+  | 'upload'
+  | 'download'
+  | 'home'
+  | 'arrow-up'
+  | 'arrow-left'
 
 const PATHS: Record<IconName, string> = {
   alert: 'M8 2.2 14.4 13.2H1.6L8 2.2Z M8 6.4v3.6 M8 11.9v.1',
@@ -59,7 +73,23 @@ const PATHS: Record<IconName, string> = {
   inbox:
     'M1.8 8.5 4 3h8l2.2 5.5v4H1.8z M1.8 8.5h3.7l.8 1.6h3.4l.8-1.6h3.7',
   shield:
-    'M8 1.8 13 3.6v4.2c0 3.2-2.1 5.4-5 6.4-2.9-1-5-3.2-5-6.4V3.6z M5.6 8l1.7 1.7 3.1-3.2'
+    'M8 1.8 13 3.6v4.2c0 3.2-2.1 5.4-5 6.4-2.9-1-5-3.2-5-6.4V3.6z M5.6 8l1.7 1.7 3.1-3.2',
+  lock: 'M3.5 7.5h9v6h-9z M5.2 7.5V5.2a2.8 2.8 0 0 1 5.6 0v2.3',
+  eye: 'M1.6 8s2.4-4 6.4-4 6.4 4 6.4 4-2.4 4-6.4 4-6.4-4-6.4-4Z M8 9.8a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6Z',
+  'eye-off':
+    'M2.2 2.2l11.6 11.6 M6.6 4.2A6.6 6.6 0 0 1 8 4c4 0 6.4 4 6.4 4a11 11 0 0 1-2.1 2.6 M9.6 11.7A6.6 6.6 0 0 1 8 12c-4 0-6.4-4-6.4-4a11 11 0 0 1 2.4-2.8',
+  minus: 'M3 8h10',
+  sliders: 'M2.5 4.5h11 M2.5 11.5h11 M5.5 2.5v4 M10.5 9.5v4',
+  bell: 'M4.2 6.8a3.8 3.8 0 1 1 7.6 0c0 3.2 1.4 4.2 1.4 4.2H2.8s1.4-1 1.4-4.2Z M6.6 12.8a1.5 1.5 0 0 0 2.8 0',
+  globe:
+    'M8 1.8a6.2 6.2 0 1 0 0 12.4 6.2 6.2 0 0 0 0-12.4Z M2 8h12 M8 1.8c1.9 1.7 2.8 3.9 2.8 6.2S9.9 12.5 8 14.2C6.1 12.5 5.2 10.3 5.2 8S6.1 3.5 8 1.8Z',
+  info: 'M8 1.8a6.2 6.2 0 1 0 0 12.4 6.2 6.2 0 0 0 0-12.4Z M8 7.2v4 M8 4.8v.1',
+  package: 'M8 1.8 13.4 4.8v6.4L8 14.2 2.6 11.2V4.8Z M2.6 4.8 8 7.8l5.4-3 M8 7.8v6.4',
+  upload: 'M8 10.6V2.8 M5 5.6 8 2.6l3 3 M2.8 11v2.2h10.4V11',
+  download: 'M8 2.6v7.8 M5 7.6 8 10.6l3-3 M2.8 11v2.2h10.4V11',
+  home: 'M2.4 7.5 8 2.8l5.6 4.7 M4 6.5v6.7h8V6.5',
+  'arrow-up': 'M8 13V3.2 M4.2 7 8 3.2 11.8 7',
+  'arrow-left': 'M12.8 8H3.2 M7 4.2 3.2 8 7 11.8'
 }
 
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'name'> {

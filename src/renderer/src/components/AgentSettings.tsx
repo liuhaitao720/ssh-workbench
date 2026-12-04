@@ -9,8 +9,10 @@ import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { Icon } from './icons'
+import { AgentLogo } from './AgentLogo'
 import { CliOutputView } from './CliOutputView'
-import type { IconName } from './icons'
+import { SettingsConfirmModal } from './settings/SettingsPrimitives'
+import type { ConfirmPromptState } from './settings/SettingsPrimitives'
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   MAX_CONTEXT_WINDOW_TOKENS,
@@ -20,20 +22,28 @@ import type { SettingsSectionId } from '../store'
 import type { ProviderConfig, ProviderRegistryState } from '../../../shared/types'
 
 const AGENTS: ReadonlyArray<{
-  id: 'claude' | 'codebuddy'
+  id: 'claude' | 'codebuddy' | 'agy'
   name: string
-  descKey: 'settings.agentClaudeDesc' | 'settings.agentCodebuddyDesc'
-  icon: IconName
+  descKey: 'settings.agentClaudeDesc' | 'settings.agentCodebuddyDesc' | 'settings.agentAgyDesc'
 }> = [
-  { id: 'claude', name: 'Claude Code', descKey: 'settings.agentClaudeDesc', icon: 'terminal' },
-  { id: 'codebuddy', name: 'CodeBuddy Code', descKey: 'settings.agentCodebuddyDesc', icon: 'cpu' }
+  { id: 'claude', name: 'Claude Code', descKey: 'settings.agentClaudeDesc' },
+  { id: 'codebuddy', name: 'CodeBuddy Code', descKey: 'settings.agentCodebuddyDesc' },
+  { id: 'agy', name: 'Antigravity CLI (agy)', descKey: 'settings.agentAgyDesc' }
 ]
 
-type AgentTab = 'overview' | 'claude' | 'codebuddy'
-const TABS: ReadonlyArray<{ id: AgentTab; labelKey: 'settings.agentTabOverview' | 'settings.agentTabClaude' | 'settings.agentTabCodebuddy' }> = [
+type AgentTab = 'overview' | 'claude' | 'codebuddy' | 'agy'
+const TABS: ReadonlyArray<{
+  id: AgentTab
+  labelKey:
+    | 'settings.agentTabOverview'
+    | 'settings.agentTabClaude'
+    | 'settings.agentTabCodebuddy'
+    | 'settings.agentTabAgy'
+}> = [
   { id: 'overview', labelKey: 'settings.agentTabOverview' },
   { id: 'claude', labelKey: 'settings.agentTabClaude' },
-  { id: 'codebuddy', labelKey: 'settings.agentTabCodebuddy' }
+  { id: 'codebuddy', labelKey: 'settings.agentTabCodebuddy' },
+  { id: 'agy', labelKey: 'settings.agentTabAgy' }
 ]
 
 const CREDITS_URL = 'https://www.codebuddy.cn/home/'
@@ -74,6 +84,7 @@ export function AgentSettings({
   const [installCmdId, setInstallCmdId] = useState<string | null>(null)
   const [installError, setInstallError] = useState('')
   const installCmdRef = useRef<string | null>(null)
+  const [confirmPrompt, setConfirmPrompt] = useState<ConfirmPromptState | null>(null)
   useEffect(
     () => () => {
       const accountId = accountCmdRef.current
@@ -98,6 +109,84 @@ export function AgentSettings({
   const [windowMsg, setWindowMsg] = useState('')
   useEffect(() => setWindowDraft(String(contextWindowTokens)), [contextWindowTokens])
 
+  // agy 只读状态探测：复用受控 CLI 通道（白名单仅 agy --version / agy usage），不新增 IPC
+  const [agyProbe, setAgyProbe] = useState<{
+    version: string
+    login: 'checking' | 'logged-in' | 'need-login' | 'unknown'
+  }>({ version: '', login: 'checking' })
+  useEffect(() => {
+    let disposed = false
+    let commandId: string | undefined
+    let buffer = ''
+    let stage: 'version' | 'usage' = 'version'
+    const remoteCid = !isLocalScope && connectionId !== undefined && connectionId !== '' ? connectionId : undefined
+    setAgyProbe({ version: '', login: 'checking' })
+    const unsub = window.cwb.onCliOutput((e) => {
+      if (disposed) return
+      if (commandId !== undefined && e.commandId !== commandId) return
+      if (e.type === 'exit') {
+        if (stage === 'version') {
+          if (e.exitCode !== undefined && e.exitCode !== 0) {
+            setAgyProbe({ version: '', login: 'unknown' })
+            return
+          }
+          const ver = buffer.trim().split(/\r?\n/)[0] ?? ''
+          if (ver === '') {
+            setAgyProbe({ version: '', login: 'unknown' })
+            return
+          }
+          setAgyProbe((p) => ({ ...p, version: ver }))
+          buffer = ''
+          stage = 'usage'
+          void window.cwb
+            .runCliCommand('agy usage', remoteCid)
+            .then((r) => {
+              if (!disposed) commandId = r.commandId
+            })
+            .catch(() => {
+              if (!disposed) setAgyProbe((p) => ({ ...p, login: 'unknown' }))
+            })
+        } else {
+          const lower = buffer.toLowerCase()
+          const login = lower.includes('please sign in')
+            ? 'need-login'
+            : e.exitCode !== undefined && e.exitCode !== 0
+              ? 'unknown'
+              : 'logged-in'
+          setAgyProbe((p) => ({ ...p, login }))
+        }
+        return
+      }
+      buffer += e.data ?? ''
+    })
+    void window.cwb
+      .runCliCommand('agy --version', remoteCid)
+      .then((r) => {
+        if (!disposed) commandId = r.commandId
+      })
+      .catch(() => {
+        if (!disposed) setAgyProbe({ version: '', login: 'unknown' })
+      })
+    return () => {
+      disposed = true
+      unsub()
+      if (commandId !== undefined) window.cwb.killCliCommand(commandId)
+    }
+  }, [isLocalScope, connectionId])
+
+  const agyStatusText =
+    agyProbe.login === 'checking'
+      ? t('settings.agentAgyDetecting')
+      : agyProbe.version === ''
+        ? t('settings.agentAgyNotInstalled')
+        : `${t('settings.agentAgyVersion', { version: agyProbe.version })} · ${
+            agyProbe.login === 'logged-in'
+              ? t('settings.agentAgyLoginOk')
+              : agyProbe.login === 'need-login'
+                ? t('settings.agentAgyNeedLogin')
+                : t('settings.agentAgyProbeFailed')
+          }`
+
   const commitWindow = (): void => {
     const n = Number(windowDraft)
     if (Number.isFinite(n) && n >= MIN_CONTEXT_WINDOW_TOKENS && n <= MAX_CONTEXT_WINDOW_TOKENS) {
@@ -116,10 +205,7 @@ export function AgentSettings({
   )
   const gateReady = windowsClosed
 
-  /** v2.4.2：一次性运行 codebuddy /login 或 /logout（隐藏 CLI，不写任务终端） */
-  const startAccountCommand = async (command: '/login' | '/logout'): Promise<void> => {
-    if (!gateReady) return
-    if (command === '/logout' && !window.confirm(t('settings.agentLogoutConfirm'))) return
+  const runAccountCommand = async (command: '/login' | '/logout'): Promise<void> => {
     try {
       const r = await window.cwb.codebuddyAccountCommand(command)
       accountCmdRef.current = r.commandId
@@ -131,13 +217,24 @@ export function AgentSettings({
     }
   }
 
-  /**
-   * 2026-12-03：远程账号切换——/login 是需方向键选择的 TUI，远程 exec 无 stdin，
-   * 必须打开交互式 SSH 终端并注入命令；本机那条只读 CliOutputView 路径不适用。
-   */
-  const startRemoteAccountCommand = async (command: '/login' | '/logout'): Promise<void> => {
-    if (!gateReady || connectionId === undefined || connectionId === '') return
-    if (command === '/logout' && !window.confirm(t('settings.agentLogoutConfirm'))) return
+  /** v2.4.2：一次性运行 codebuddy /login 或 /logout（隐藏 CLI，不写任务终端） */
+  const startAccountCommand = (command: '/login' | '/logout'): void => {
+    if (!gateReady) return
+    if (command === '/logout') {
+      setConfirmPrompt({
+        title: t('settings.agentLogout'),
+        body: t('settings.agentLogoutConfirm'),
+        confirmLabel: t('settings.agentLogout'),
+        danger: true,
+        onConfirm: () => runAccountCommand('/logout')
+      })
+      return
+    }
+    void runAccountCommand(command)
+  }
+
+  const runRemoteAccountCommand = async (command: '/login' | '/logout'): Promise<void> => {
+    if (connectionId === undefined || connectionId === '') return
     setRemoteAccountError('')
     try {
       const r = await openCodebuddyAccountShell(connectionId, command)
@@ -154,6 +251,25 @@ export function AgentSettings({
     } catch (err) {
       setRemoteAccountError(err instanceof Error ? err.message : String(err))
     }
+  }
+
+  /**
+   * 2026-12-03：远程账号切换——/login 是需方向键选择的 TUI，远程 exec 无 stdin，
+   * 必须打开交互式 SSH 终端并注入命令；本机那条只读 CliOutputView 路径不适用。
+   */
+  const startRemoteAccountCommand = (command: '/login' | '/logout'): void => {
+    if (!gateReady || connectionId === undefined || connectionId === '') return
+    if (command === '/logout') {
+      setConfirmPrompt({
+        title: t('settings.agentLogout'),
+        body: t('settings.agentLogoutConfirm'),
+        confirmLabel: t('settings.agentLogout'),
+        danger: true,
+        onConfirm: () => runRemoteAccountCommand('/logout')
+      })
+      return
+    }
+    void runRemoteAccountCommand(command)
   }
 
   /** v2.4.2：远程安装 CodeBuddy——复用 claude CLI 的 SSH 通道，输出回投 cli-output */
@@ -223,11 +339,16 @@ export function AgentSettings({
                     onChange={() => void setDefaultAgent(agent.id)}
                   />
                   <span className="agent-card-icon" aria-hidden="true">
-                    <Icon name={agent.icon} size={16} />
+                    <AgentLogo agentId={agent.id} size={16} />
                   </span>
                   <span className="agent-card-body">
                     <span className="agent-card-name">{agent.name}</span>
                     <span className="agent-card-desc">{t(agent.descKey)}</span>
+                    {agent.id === 'agy' && (
+                      <span className="agent-card-status" role="status">
+                        {agyStatusText}
+                      </span>
+                    )}
                   </span>
                   <span className="agent-card-state">
                     {active ? (
@@ -282,12 +403,14 @@ export function AgentSettings({
                 <span className="hint-inline">{t('settings.compactOnlyHint')}</span>
               </span>
             </label>
-            <details>
-              <summary className="token-rules-summary">{t('about.tokenRulesTitle')}</summary>
-              <pre className="token-rules-pre">
-                {t('about.tokenRules', { window: Math.round(contextWindowTokens / 1000) })}
-              </pre>
-            </details>
+            <div className="token-rules-box">
+              <details>
+                <summary className="token-rules-summary">{t('about.tokenRulesTitle')}</summary>
+                <pre className="token-rules-pre">
+                  {t('about.tokenRules', { window: Math.round(contextWindowTokens / 1000) })}
+                </pre>
+              </details>
+            </div>
           </div>
           </>
         </div>
@@ -407,7 +530,7 @@ export function AgentSettings({
                 <p className="form-subtitle">{t('settings.agentLocalInstall')}</p>
                 <div className="form-row">
                   <label className="form-label" htmlFor="cb-local-os">{t('settings.agentLocalOs')}</label>
-                  <select id="cb-local-os" value={localOs} onChange={(e) => setLocalOs(e.target.value as typeof localOs)}>
+                  <select id="cb-local-os" className="settings-select val" value={localOs} onChange={(e) => setLocalOs(e.target.value as typeof localOs)}>
                     <option value="Windows">Windows</option>
                     <option value="Ubuntu">Ubuntu</option>
                     <option value="macOS">macOS</option>
@@ -500,6 +623,29 @@ export function AgentSettings({
           </>
         </div>
       )}
+
+      {tab === 'agy' && (
+        <div role="tabpanel" id="agent-panel-agy" aria-labelledby="agent-tab-agy">
+          <div className="agent-info" role="status">
+            <div className="card-head">
+              <p className="form-subtitle">{t('settings.agentAgyIntroTitle')}</p>
+              <span className="pill neutral">{t('settings.agentAgyStatusTitle')}</span>
+            </div>
+            <p className="hint-small">{t('settings.agentAgyIntro')}</p>
+            <p className="kv">{agyStatusText}</p>
+          </div>
+          <div className="agent-info">
+            <p className="form-subtitle">{t('settings.agentAgySetupTitle')}</p>
+            <p className="hint-small">{t('settings.agentAgySetupHint')}</p>
+            <div className="agent-info-hint">
+              <span className="hint-small">{t('settings.agentAgyModelHint')}</span>
+              <code className="mono">/model</code>
+              <code className="mono">agy models</code>
+            </div>
+          </div>
+        </div>
+      )}
+      <SettingsConfirmModal prompt={confirmPrompt} onClose={() => setConfirmPrompt(null)} />
     </div>
   )
 }

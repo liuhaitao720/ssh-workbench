@@ -5,6 +5,7 @@ import { spawn as ptySpawn, type IPty } from 'node-pty'
 import type { CliOutputEvent } from '../shared/types'
 import { translate, type Language } from '../shared/i18n'
 import { buildClaudeEnv, resolveClaudeCommand } from './pty-manager'
+import { isAgyCliToken, resolveAgyCommand } from './agents/agy'
 import { resolveCodebuddyCommand } from './agents/codebuddy'
 import { IS_WIN, killTreeSync, nativeInstallTemplateFor, npmInstallTemplateFor } from './platform'
 import type { ConnectionManager } from './ssh/connection-manager'
@@ -116,6 +117,17 @@ export function validateClaudeCommand(
   const tokens = tokenizeCommand(input)
   if (tokens.length === 0) throw new Error(t('cli.errEmpty'))
   const first = tokens[0] ?? ''
+  // agy 只读探测缝：仅 --version / usage 两个只读子命令，不放开自由命令面
+  if (isAgyCliToken(first)) {
+    const agyOffending = tokens.find((t2) => CMD_METACHARS.test(t2))
+    if (agyOffending !== undefined) {
+      throw new Error(t('cli.errMetachar', { word: agyOffending }))
+    }
+    if (tokens.length !== 2 || (tokens[1] !== '--version' && tokens[1] !== 'usage')) {
+      throw new Error(t('cli.errAgySubNotAllowed', { word: tokens[1] ?? '' }))
+    }
+    return tokens
+  }
   if (!isClaudeCliToken(first)) {
     throw new Error(t('cli.errNotClaude', { word: first }))
   }
@@ -161,14 +173,16 @@ export class CliRunner {
    */
   async run(userCommand: string): Promise<{ commandId: string }> {
     const tokens = validateClaudeCommand(userCommand, this.callbacks.language?.() ?? 'zh')
-    const claudeCmd = await resolveClaudeCommand()
-    // 受控 args：白名单校验后的 token 数组（无元字符），claude 路径取 main 解析结果——不回拼原文
+    const bin = isAgyCliToken(tokens[0] ?? '')
+      ? await resolveAgyCommand()
+      : await resolveClaudeCommand()
+    // 受控 args：白名单校验后的 token 数组（无元字符），二进制路径取 main 解析结果——不回拼原文
     // v1.0 乱码修复（win）：npm 子进程在中文 Windows 输出 GBK——chcp 65001 切 UTF-8（输出串行生效）
     if (IS_WIN) {
-      return this.spawnFixed('cmd.exe', ['/c', 'chcp 65001>nul&&' + claudeCmd, ...tokens.slice(1)])
+      return this.spawnFixed('cmd.exe', ['/c', 'chcp 65001>nul&&' + bin, ...tokens.slice(1)])
     }
     // Linux：直 spawn 解析出的二进制（execvp 无壳，env 已含增强 PATH）
-    return this.spawnFixed(claudeCmd, [...tokens.slice(1)])
+    return this.spawnFixed(bin, [...tokens.slice(1)])
   }
 
   /**
@@ -293,7 +307,7 @@ export class CliRunner {
     return this.execRemoteTracked(
       connection,
       connectionId,
-      bashIcCommand(['claude', ...tokens.slice(1)])
+      bashIcCommand([isAgyCliToken(tokens[0] ?? '') ? 'agy' : 'claude', ...tokens.slice(1)])
     )
   }
 

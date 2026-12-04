@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ConnectionRecord, RemoteProxyStatus } from '../../../shared/types'
 import type { MessageKey } from '../../../shared/i18n'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
+import { Icon } from './icons'
+import { PasswordInput, SettingsConfirmModal, errMsg } from './settings/SettingsPrimitives'
+import type { ConfirmPromptState } from './settings/SettingsPrimitives'
 
 /**
  * S2 testConnection 实际返回超集（TestConnectionOutcome：ok/error/kind/
@@ -71,9 +74,7 @@ const connFormOf = (c: ConnectionRecord): ConnFormState => ({
   group: c.group ?? ''
 })
 
-function errMsg(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
+type ConnFieldKey = 'name' | 'host' | 'port' | 'user' | 'keyPath'
 
 /**
  * 设置中心「远程连接」分类（S6）：
@@ -115,38 +116,62 @@ export function ConnectionsSection({
   /** 测试连接结果（2.2：ok=通过；error=分级文案） */
   const [testResult, setTestResult] = useState<ConnTestResult | null>(null)
   const [testing, setTesting] = useState(false)
+  const [confirmPrompt, setConfirmPrompt] = useState<ConfirmPromptState | null>(null)
+  const [invalidField, setInvalidField] = useState<ConnFieldKey | null>(null)
+  const formIdPrefix = useId()
+  const nameRef = useRef<HTMLInputElement>(null)
+  const hostRef = useRef<HTMLInputElement>(null)
+  const portRef = useRef<HTMLInputElement>(null)
+  const userRef = useRef<HTMLInputElement>(null)
+  const keyPathRef = useRef<HTMLInputElement>(null)
 
   const startAdd = (): void => {
     setForm(emptyConnForm())
     setFormError('')
+    setInvalidField(null)
     setSavedMsg('')
     setTestResult(null)
   }
   const startEdit = (c: ConnectionRecord): void => {
     setForm(connFormOf(c))
     setFormError('')
+    setInvalidField(null)
     setSavedMsg('')
     setTestResult(null)
   }
 
-  const validate = (): string => {
-    if (form === null) return ''
-    if (form.name.trim() === '') return t('settings.providerName')
-    if (form.host.trim() === '') return t('conn.dialog.host')
+  const validate = (): { field: ConnFieldKey; label: string } | null => {
+    if (form === null) return null
+    if (form.name.trim() === '') return { field: 'name', label: t('settings.providerName') }
+    if (form.host.trim() === '') return { field: 'host', label: t('conn.dialog.host') }
     const port = Number(form.port)
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return t('conn.dialog.port')
-    if (form.user.trim() === '') return t('conn.dialog.user')
-    if (form.authMethod === 'key' && form.keyPath.trim() === '') return t('conn.dialog.keyPath')
-    return ''
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return { field: 'port', label: t('conn.dialog.port') }
+    if (form.user.trim() === '') return { field: 'user', label: t('conn.dialog.user') }
+    if (form.authMethod === 'key' && form.keyPath.trim() === '') return { field: 'keyPath', label: t('conn.dialog.keyPath') }
+    return null
+  }
+
+  const focusField = (field: ConnFieldKey): void => {
+    const map: Record<ConnFieldKey, HTMLInputElement | null> = {
+      name: nameRef.current,
+      host: hostRef.current,
+      port: portRef.current,
+      user: userRef.current,
+      keyPath: keyPathRef.current
+    }
+    map[field]?.focus()
   }
 
   const save = async (): Promise<void> => {
     if (form === null || saving) return
-    const missing = validate()
-    if (missing !== '') {
-      setFormError(t('s6.fieldInvalid', { field: missing }))
+    const invalid = validate()
+    if (invalid !== null) {
+      setInvalidField(invalid.field)
+      setFormError(t('s6.fieldInvalid', { field: invalid.label }))
+      focusField(invalid.field)
       return
     }
+    setInvalidField(null)
     const editing = connections.find((c) => c.id === form.id)
     const rec: ConnectionRecord = {
       id: form.id,
@@ -286,11 +311,17 @@ export function ConnectionsSection({
                         type="button"
                         className="btn small danger"
                         title={t('conn.menu.removeConfirm')}
-                        onClick={() => {
-                          if (window.confirm(`${t('conn.menu.removeConfirm')}\n\n${c.name}`)) {
-                            void removeConnectionFlow(c.id)
-                          }
-                        }}
+                        onClick={() =>
+                          setConfirmPrompt({
+                            title: t('settings.confirmRemoveConnTitle'),
+                            body: `${t('conn.menu.removeConfirm')}\n\n${c.name}`,
+                            confirmLabel: t('common.remove'),
+                            danger: true,
+                            onConfirm: () => {
+                              void removeConnectionFlow(c.id)
+                            }
+                          })
+                        }
                       >
                         {t('common.remove')}
                       </button>
@@ -318,61 +349,100 @@ export function ConnectionsSection({
           </p>
           <div className="settings-form">
             <div className="form-row">
-              <span className="form-label">{t('settings.providerName')}</span>
+              <label className="form-label" htmlFor={`${formIdPrefix}-name`}>
+                {t('settings.providerName')}
+              </label>
               <div className="form-control">
                 <input
+                  id={`${formIdPrefix}-name`}
+                  ref={nameRef}
                   className="settings-input grow"
                   type="text"
                   aria-label={t('settings.providerName')}
+                  aria-invalid={invalidField === 'name' || undefined}
+                  aria-describedby={invalidField === 'name' ? `${formIdPrefix}-err` : undefined}
                   value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  onChange={(e) => {
+                    setForm({ ...form, name: e.target.value })
+                    if (invalidField === 'name') setInvalidField(null)
+                  }}
                 />
               </div>
             </div>
             <div className="form-row">
-              <span className="form-label">{t('conn.dialog.host')}</span>
+              <label className="form-label" htmlFor={`${formIdPrefix}-host`}>
+                {t('conn.dialog.host')}
+              </label>
               <div className="form-control">
                 <input
+                  id={`${formIdPrefix}-host`}
+                  ref={hostRef}
                   className="settings-input grow mono"
                   type="text"
                   aria-label={t('conn.dialog.host')}
+                  aria-invalid={invalidField === 'host' || undefined}
+                  aria-describedby={invalidField === 'host' ? `${formIdPrefix}-err` : undefined}
                   placeholder="192.168.142.128"
                   value={form.host}
-                  onChange={(e) => setForm({ ...form, host: e.target.value })}
+                  onChange={(e) => {
+                    setForm({ ...form, host: e.target.value })
+                    if (invalidField === 'host') setInvalidField(null)
+                  }}
                 />
               </div>
             </div>
             <div className="form-row">
-              <span className="form-label">{t('conn.dialog.port')}</span>
+              <label className="form-label" htmlFor={`${formIdPrefix}-port`}>
+                {t('conn.dialog.port')}
+              </label>
               <div className="form-control">
                 <input
+                  id={`${formIdPrefix}-port`}
+                  ref={portRef}
                   className="settings-num"
                   type="number"
                   min={1}
                   max={65535}
                   aria-label={t('conn.dialog.port')}
+                  aria-invalid={invalidField === 'port' || undefined}
+                  aria-describedby={invalidField === 'port' ? `${formIdPrefix}-err` : undefined}
                   value={form.port}
-                  onChange={(e) => setForm({ ...form, port: e.target.value })}
+                  onChange={(e) => {
+                    setForm({ ...form, port: e.target.value })
+                    if (invalidField === 'port') setInvalidField(null)
+                  }}
                 />
               </div>
             </div>
             <div className="form-row">
-              <span className="form-label">{t('conn.dialog.user')}</span>
+              <label className="form-label" htmlFor={`${formIdPrefix}-user`}>
+                {t('conn.dialog.user')}
+              </label>
               <div className="form-control">
                 <input
+                  id={`${formIdPrefix}-user`}
+                  ref={userRef}
                   className="settings-input grow mono"
                   type="text"
                   aria-label={t('conn.dialog.user')}
+                  aria-invalid={invalidField === 'user' || undefined}
+                  aria-describedby={invalidField === 'user' ? `${formIdPrefix}-err` : undefined}
                   placeholder="dev"
                   value={form.user}
-                  onChange={(e) => setForm({ ...form, user: e.target.value })}
+                  onChange={(e) => {
+                    setForm({ ...form, user: e.target.value })
+                    if (invalidField === 'user') setInvalidField(null)
+                  }}
                 />
               </div>
             </div>
             <div className="form-row">
-              <span className="form-label">{t('conn.groupLabel')}</span>
+              <label className="form-label" htmlFor={`${formIdPrefix}-group`}>
+                {t('conn.groupLabel')}
+              </label>
               <div className="form-control">
                 <input
+                  id={`${formIdPrefix}-group`}
                   className="settings-input grow"
                   type="text"
                   list="cwb-conn-groups"
@@ -407,7 +477,7 @@ export function ConnectionsSection({
                     type="radio"
                     name="conn-auth"
                     checked={form.authMethod === 'key'}
-                    onChange={() => setForm({ ...form, authMethod: 'key' })}
+                    onChange={() => setForm({ ...form, authMethod: 'key', password: '' })}
                   />
                   {t('s6.authKey')}
                 </label>
@@ -416,7 +486,7 @@ export function ConnectionsSection({
                     type="radio"
                     name="conn-auth"
                     checked={form.authMethod === 'password'}
-                    onChange={() => setForm({ ...form, authMethod: 'password' })}
+                    onChange={() => setForm({ ...form, authMethod: 'password', password: '' })}
                   />
                   {t('conn.dialog.password')}
                 </label>
@@ -424,26 +494,36 @@ export function ConnectionsSection({
             </div>
             {form.authMethod === 'key' && (
               <div className="form-row">
-                <span className="form-label">{t('conn.dialog.keyPath')}</span>
+                <label className="form-label" htmlFor={`${formIdPrefix}-keypath`}>
+                  {t('conn.dialog.keyPath')}
+                </label>
                 <div className="form-control">
                   <input
+                    id={`${formIdPrefix}-keypath`}
+                    ref={keyPathRef}
                     className="settings-input grow mono"
                     type="text"
                     aria-label={t('conn.dialog.keyPath')}
+                    aria-invalid={invalidField === 'keyPath' || undefined}
+                    aria-describedby={invalidField === 'keyPath' ? `${formIdPrefix}-err` : undefined}
                     placeholder="C:\Users\you\.ssh\id_ed25519"
                     value={form.keyPath}
-                    onChange={(e) => setForm({ ...form, keyPath: e.target.value })}
+                    onChange={(e) => {
+                      setForm({ ...form, keyPath: e.target.value })
+                      if (invalidField === 'keyPath') setInvalidField(null)
+                    }}
                   />
                 </div>
               </div>
             )}
             {form.authMethod === 'password' && (
               <div className="form-row">
-                <span className="form-label">{t('conn.dialog.password')}</span>
+                <label className="form-label" htmlFor={`${formIdPrefix}-password`}>
+                  {t('conn.dialog.password')}
+                </label>
                 <div className="form-control">
-                  <input
-                    className="settings-input grow mono"
-                    type="password"
+                  <PasswordInput
+                    id={`${formIdPrefix}-password`}
                     autoComplete="new-password"
                     aria-label={t('conn.dialog.password')}
                     value={form.password}
@@ -456,11 +536,12 @@ export function ConnectionsSection({
             {/* S2 语义：私钥认证下 password 字段复用为可选的私钥口令（留空=无口令/保持原值） */}
             {form.authMethod === 'key' && (
               <div className="form-row">
-                <span className="form-label">{t('s6.keyPassphrase')}</span>
+                <label className="form-label" htmlFor={`${formIdPrefix}-passphrase`}>
+                  {t('s6.keyPassphrase')}
+                </label>
                 <div className="form-control">
-                  <input
-                    className="settings-input grow mono"
-                    type="password"
+                  <PasswordInput
+                    id={`${formIdPrefix}-passphrase`}
                     autoComplete="new-password"
                     aria-label={t('s6.keyPassphrase')}
                     value={form.password}
@@ -471,7 +552,11 @@ export function ConnectionsSection({
               </div>
             )}
           </div>
-          {formError !== '' && <p className="inline-error">{formError}</p>}
+          {formError !== '' && (
+            <p id={`${formIdPrefix}-err`} className="inline-error" role="alert">
+              {formError}
+            </p>
+          )}
           <div className="dialog-actions">
             <button
               type="button"
@@ -497,10 +582,12 @@ export function ConnectionsSection({
               onClick={() => {
                 setForm(null)
                 setFormError('')
+                setInvalidField(null)
               }}
             >
               {t('common.cancel')}
             </button>
+            {form.id === '' && <span className="hint-inline">{t('s6.connTestNeedSave')}</span>}
           </div>
           {testResult !== null && (
             <div role="status" data-testid="conn-test-result">
@@ -519,8 +606,11 @@ export function ConnectionsSection({
                       data-status={c.status}
                       title={c.detail ?? ''}
                     >
-                      <span className="conn-check-mark">
-                        {c.status === 'ok' ? '✓' : c.status === 'missing' ? '✗' : '？'}
+                      <span className="conn-check-mark" aria-hidden="true">
+                        <Icon
+                          name={c.status === 'ok' ? 'check' : c.status === 'missing' ? 'x' : 'warn'}
+                          size={12}
+                        />
                       </span>
                       {t(CHECK_LABEL_KEYS[c.id] ?? 'conn.check.sshd')}
                       {c.detail !== undefined && c.detail !== '' && (
@@ -565,64 +655,71 @@ export function ConnectionsSection({
           )}
         </div>
       )}
+      <SettingsConfirmModal prompt={confirmPrompt} onClose={() => setConfirmPrompt(null)} />
     </div>
   )
 }
 
 /**
  * 远程代理面板（6.4=c）：代理由远程 server 内置，配置存 VM 侧；客户端经 SSH/
- * server 协议读写（getRemoteProxyStatus/setRemoteProxyConfig——本批 mock 驱动，
- * S3/S4 联通后即活）。连接选择 + 状态卡 + proxyUrl 配置表单。
+ * server 协议读写（getRemoteProxyStatus/setRemoteProxyConfig）。
+ * 支持通过 cid 与顶部作用域同步，同时保留连接选择下拉以兼容多连接速切。
  */
-export function RemoteProxyPanel() {
+export function RemoteProxyPanel({ cid }: { cid?: string } = {}) {
   const t = useI18n()
   const connections = useAppStore((s) => s.connections)
   const requestServerInstall = useAppStore((s) => s.requestServerInstall)
   // v2.1.2 ②：代理面板候选连接剔除纯 SSH（设置中心只管开发连接）
   const devConnections = connections.filter((c) => c.kind !== 'ssh')
-  const [connId, setConnId] = useState(devConnections[0]?.id ?? '')
+  const [connId, setConnId] = useState(cid ?? devConnections[0]?.id ?? '')
   const [status, setStatus] = useState<RemoteProxyStatus | null>(null)
   const [proxyUrl, setProxyUrl] = useState('')
   /** v1.5.3：server 未安装（needInstall）不再显示原始错误——转安装确认弹窗 + 轻提示 */
   const [needInstall, setNeedInstall] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [saveMsg, setSaveMsg] = useState('')
+  const proxyFieldId = useId()
 
   useEffect(() => {
-    if (connections.length > 0 && (connId === '' || !connections.some((c) => c.id === connId))) {
-      setConnId(connections[0].id)
+    if (cid !== undefined && cid !== '') {
+      setConnId(cid)
     }
-  }, [connections, connId])
+  }, [cid])
 
-  const refresh = (id: string): void => {
-    if (id === '') return
+  useEffect(() => {
+    if (devConnections.length > 0 && (connId === '' || !devConnections.some((c) => c.id === connId))) {
+      setConnId(devConnections[0].id)
+    }
+  }, [devConnections, connId])
+
+  // 选中连接即拉状态（面板打开/切换连接都走这里；alive 防竞态覆写）
+  useEffect(() => {
+    if (connId === '') return
+    let alive = true
     setLoadError('')
     setNeedInstall(false)
     window.cwb
-      .getRemoteProxyStatus(id)
+      .getRemoteProxyStatus(connId)
       .then((s) => {
+        if (!alive) return
         setStatus(s)
         setProxyUrl(s.config?.proxyUrl ?? '')
       })
       .catch((err: unknown) => {
+        if (!alive) return
         setStatus(null)
         const message = errMsg(err)
-        // 与 connectFlow 的 NEED_INSTALL_RE 同语义：server 缺失 → 安装确认弹窗
-        // （面板留轻提示，不展示原始 IPC 错误串）
         if (/needinstall|cwb-server/i.test(message)) {
           setNeedInstall(true)
-          requestServerInstall(id)
+          requestServerInstall(connId)
           return
         }
         setLoadError(message)
       })
-  }
-
-  // 选中连接即拉状态（面板打开/切换连接都走这里）
-  useEffect(() => {
-    refresh(connId)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 按连接 id 拉取
-  }, [connId])
+    return () => {
+      alive = false
+    }
+  }, [connId, requestServerInstall])
 
   const saveConfig = async (): Promise<void> => {
     if (connId === '') return
@@ -657,17 +754,19 @@ export function RemoteProxyPanel() {
   }
 
   return (
-    <div className="remote-proxy-block" data-testid="remote-proxy-panel">
-      <p className="section-title">{t('s6.remoteProxy')}</p>
-      {connections.length === 0 ? (
+    <div className="remote-proxy-block scoped" data-testid="remote-proxy-panel">
+      {devConnections.length === 0 ? (
         <p className="muted">{t('s6.connEmpty')}</p>
       ) : (
         <>
           <div className="settings-form">
             <div className="form-row">
-              <span className="form-label">{t('conn.dialog.title')}</span>
+              <label className="form-label" htmlFor={`${proxyFieldId}-conn`}>
+                {t('conn.dialog.title')}
+              </label>
               <div className="form-control">
                 <select
+                  id={`${proxyFieldId}-conn`}
                   className="settings-select val"
                   aria-label={t('conn.dialog.title')}
                   value={connId}
@@ -730,24 +829,29 @@ export function RemoteProxyPanel() {
               </span>
             )}
           </div>
-          <div className="settings-form">
-            <div className="form-row">
-              <span className="form-label">{t('settings.providerProxy')}</span>
-              <div className="form-control">
-                <input
-                  className="settings-input grow mono"
-                  type="text"
-                  aria-label={t('settings.providerProxy')}
-                  placeholder={t('settings.providerProxyPlaceholder')}
-                  value={proxyUrl}
-                  onChange={(e) => {
-                    setProxyUrl(e.target.value)
-                    setSaveMsg('')
-                  }}
-                />
-                <button type="button" className="btn small" onClick={() => void saveConfig()}>
-                  {t('common.save')}
-                </button>
+          <div className="settings-card">
+            <div className="settings-form">
+              <div className="form-row">
+                <label className="form-label" htmlFor={`${proxyFieldId}-url`}>
+                  {t('settings.providerProxy')}
+                </label>
+                <div className="form-control">
+                  <input
+                    id={`${proxyFieldId}-url`}
+                    className="settings-input grow mono"
+                    type="text"
+                    aria-label={t('settings.providerProxy')}
+                    placeholder={t('settings.providerProxyPlaceholder')}
+                    value={proxyUrl}
+                    onChange={(e) => {
+                      setProxyUrl(e.target.value)
+                      setSaveMsg('')
+                    }}
+                  />
+                  <button type="button" className="btn small" onClick={() => void saveConfig()}>
+                    {t('common.save')}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

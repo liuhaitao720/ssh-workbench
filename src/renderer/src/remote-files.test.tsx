@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { RemoteFileEntry } from '../../shared/types'
 import { App } from './App'
 import { terminalCache, caretSequenceForClick } from './components/TerminalPanel'
-import { computeTransfersPos } from './components/RemoteFilesPanel'
+import { computeTransfersPos, XFER_POP_WIDTH } from './components/TransfersPopover'
 import { installCwbMock, makeConnection, makeProject, makeTask } from './test-helpers'
 import { useAppStore } from './store'
 
@@ -175,9 +175,35 @@ describe('v2.0 远程文件面板（L2.5 装配）', () => {
     expect(within(panel).getByText('1').closest('.xfer-badge')).not.toBeNull()
     fireEvent.click(within(pop).getByTestId('btn-xfer-clear'))
     await waitFor(() => expect(api.clearFinishedTransfers).toHaveBeenCalled())
-    // 活动行取消按钮 → cancelTransfer
-    fireEvent.click(within(pop).getByRole('button', { name: '×' }))
+    // 活动行取消按钮 → cancelTransfer（可访问标签为「取消」；显示真实字节进度而非 /4 伪速率）
+    expect(pop.textContent).toContain('512B / 1.0KB')
+    expect(pop.textContent).not.toContain('/s≈')
+    fireEvent.click(within(pop).getByRole('button', { name: '取消' }))
     await waitFor(() => expect(api.cancelTransfer).toHaveBeenCalledWith('tf-1'))
+  })
+
+  it('v2.5.0 传输浮窗重构：失败行支持重试、展示错误明细且与活动/完成行保持四列等齐', async () => {
+    const api = installCwbMock({ projects: [pRemote], tasks: [tRun], connections: [conn] })
+    vi.mocked(api.listRemoteFiles).mockResolvedValue({ ok: true, path: '/home/dev', entries: [] })
+    vi.mocked(api.listTransfers).mockResolvedValue([
+      { id: 'tf-a', direction: 'upload', name: 'up.bin', status: 'active', transferredBytes: 256, totalBytes: 1024 },
+      { id: 'tf-d', direction: 'download', name: 'ok.zip', status: 'done', transferredBytes: 2048, totalBytes: 2048 },
+      { id: 'tf-e', direction: 'download', name: 'bad.log', status: 'error', transferredBytes: 0, totalBytes: 512, error: '连接超时' },
+      { id: 'tf-c', direction: 'upload', name: 'stop.tar', status: 'canceled', transferredBytes: 100, totalBytes: 1000 }
+    ])
+    render(<App />)
+    await openPanel(api)
+    const pop = await screen.findByTestId('xfer-pop')
+
+    const rows = Array.from(pop.querySelectorAll('.xfer-row'))
+    expect(rows).toHaveLength(4)
+    for (const r of rows) {
+      expect(r.children).toHaveLength(4)
+    }
+    expect(within(pop).getByText('连接超时')).toBeDefined()
+    expect(within(pop).getByRole('button', { name: '关闭' })).toBeDefined()
+    fireEvent.click(within(pop).getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(api.retryTransfer).toHaveBeenCalledWith('tf-e'))
   })
 
   it('家目录快捷键：点 🏠 → listRemoteFiles(cid, undefined)（realpath(.)=home）', async () => {
@@ -604,14 +630,13 @@ describe('第 2 步 W5+（2026-12-01 所有者指令）：跟随目录迁远程�
 describe('传输浮窗定位纯函数（2026-12-01 修复：面板隐藏时 rect 全零钉左上角）', () => {
   it('锚点可见：贴按钮右下、不越视口', () => {
     const pos = computeTransfersPos({ right: 1200, bottom: 300, width: 24, height: 24 }, 1600, 900)
-    expect(pos.left).toBeLessThanOrEqual(1200)
-    expect(pos.left).toBeGreaterThan(800)
+    expect(pos.left).toBe(1200 - XFER_POP_WIDTH)
     expect(pos.top).toBe(306)
     expect(pos.maxHeight).toBeGreaterThanOrEqual(160)
   })
   it('锚点不可见（零矩形/未挂载）：回退视口右下固定位，不再钉左上角', () => {
     const zero = computeTransfersPos({ right: 0, bottom: 0, width: 0, height: 0 }, 1600, 900)
-    expect(zero.left).toBeGreaterThan(1200) // 右下，非左上
+    expect(zero.left).toBe(1600 - XFER_POP_WIDTH - 12) // 右下，非左上
     expect(zero.top).toBeGreaterThan(400)
     const nul = computeTransfersPos(null, 1600, 900)
     expect(nul).toEqual(zero)

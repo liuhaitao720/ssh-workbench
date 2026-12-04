@@ -26,7 +26,7 @@ export function DesktopNotifySettings({ isLocalScope }: { isLocalScope: boolean 
 
   return (
     <div
-      className="dialog-section"
+      className="dialog-section settings-card"
       role="group"
       aria-label={t('settings.desktop.title')}
       data-testid="desktop-notify"
@@ -35,23 +35,26 @@ export function DesktopNotifySettings({ isLocalScope }: { isLocalScope: boolean 
         {t('settings.desktop.title')}
         {!isLocalScope && <span className="scope-suffix">{t('settings.scopeSuffixLocal')}</span>}
       </p>
-      {(
-        [
-          ['awaiting', 'settings.desktop.awaiting'],
-          ['stopFailure', 'settings.desktop.stopFailure'],
-          ['stop', 'settings.desktop.stop'],
-          ['exit', 'settings.desktop.exit']
-        ] as const
-      ).map(([key, label]) => (
-        <label key={key} className="dialog-check">
-          <input
-            type="checkbox"
-            checked={flags[key]}
-            onChange={(e) => setDesktopNotify({ [key]: e.target.checked })}
-          />
-          {t(label)}
-        </label>
-      ))}
+      <div className="notify-check-grid">
+        {(
+          [
+            ['awaiting', 'settings.desktop.awaiting'],
+            ['stopFailure', 'settings.desktop.stopFailure'],
+            ['stop', 'settings.desktop.stop'],
+            ['exit', 'settings.desktop.exit']
+          ] as const
+        ).map(([key, label]) => (
+          <label key={key} className="dialog-check">
+            <input
+              className="switch-input"
+              type="checkbox"
+              checked={flags[key]}
+              onChange={(e) => setDesktopNotify({ [key]: e.target.checked })}
+            />
+            {t(label)}
+          </label>
+        ))}
+      </div>
       <p className="hint-small">{t('settings.desktop.hint')}</p>
     </div>
   )

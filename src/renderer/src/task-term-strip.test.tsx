@@ -6,6 +6,7 @@ import { installCwbMock, makeConnection, makeProject, makeTask } from './test-he
 import { useAppStore } from './store'
 import { App } from './App'
 import { computeXferPosBesideFiles } from './components/TaskTermStrip'
+import { XFER_POP_WIDTH } from './components/TransfersPopover'
 
 const pLocal = makeProject({ id: 'pl', name: '本地', dir: 'D:\\proj-1' })
 const pRemote = makeProject({ id: 'pr', name: '远程', dir: '/home/dev/app', connectionId: 'c1' })
@@ -548,6 +549,61 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
     expect(screen.getByTestId('files-btn')).toBeDefined()
   })
 
+  it('v2.5.0 文件浮窗重构：显示相对子目录、支持详情开关/外部点击收起与分层 Esc 关闭', async () => {
+    const api = installCwbMock({
+      projects: [pRemote],
+      tasks: [makeTask({ id: 'tr', projectId: 'pr', name: '远', cwd: '/home/dev/app', status: 'running' })],
+      connections: [conn1]
+    })
+    vi.mocked(api.deliverablesGet).mockResolvedValue({
+      files: [{ path: '/home/dev/app/release/a.zip' }],
+      remote: true
+    })
+    vi.mocked(api.downloadRemoteFile).mockResolvedValue({
+      id: 't10',
+      direction: 'download',
+      name: 'a.zip',
+      status: 'active',
+      transferredBytes: 25,
+      totalBytes: 100
+    })
+    render(<App />)
+    act(() => {
+      useAppStore.setState({ activeTaskId: 'tr', openTaskIds: ['tr'] })
+    })
+
+    fireEvent.click(await screen.findByTestId('files-btn'))
+    const row = await screen.findByTestId('deliverable-row')
+    expect(row.textContent).toContain('release/')
+
+    // 点下载同时存在两个浮窗；点传输浮窗内部不关闭文件浮窗
+    fireEvent.click(screen.getByRole('button', { name: '下载' }))
+    const xferPop = await screen.findByTestId('xfer-pop')
+    fireEvent.mouseDown(xferPop)
+    expect(screen.getByRole('dialog', { name: '交付物' })).toBeDefined()
+
+    // 第一次 Escape 只关闭最上层传输浮窗，保留文件浮窗
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('xfer-pop')).toBeNull())
+    expect(screen.getByRole('dialog', { name: '交付物' })).toBeDefined()
+
+    // 点击「详情」可重新打开完整传输浮窗
+    fireEvent.click(screen.getByTestId('btn-open-xfer-details'))
+    await screen.findByTestId('xfer-pop')
+    fireEvent.mouseDown(screen.getByTestId('btn-open-xfer-details'))
+    fireEvent.click(screen.getByTestId('btn-open-xfer-details'))
+    await waitFor(() => expect(screen.queryByTestId('xfer-pop')).toBeNull())
+
+    // 第二次 Escape（或外部点击 / 右上角关闭按钮）收起文件浮窗
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '交付物' })).toBeNull())
+
+    fireEvent.click(screen.getByTestId('files-btn'))
+    await screen.findByRole('dialog', { name: '交付物' })
+    fireEvent.mouseDown(document.body)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '交付物' })).toBeNull())
+  })
+
   // 2026-12-01 所有者反馈「2 个弹窗显示位置有点怪，没有整体排列」
   it('完整传输浮窗贴文件浮窗侧边、顶部对齐（左侧优先，空间不足则右侧）', () => {
     const left = computeXferPosBesideFiles(
@@ -555,7 +611,7 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
       1920,
       1080
     )
-    expect(left.left).toBe(1400 - 360 - 8)
+    expect(left.left).toBe(1400 - XFER_POP_WIDTH - 8)
     expect(left.top).toBe(220)
 
     const right = computeXferPosBesideFiles(

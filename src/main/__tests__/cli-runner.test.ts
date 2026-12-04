@@ -103,6 +103,18 @@ describe('validateClaudeCommand（注入语料）', () => {
     ])
   })
 
+  it('agy 只读探测缝：仅 --version / usage，其余子命令与元字符一律拒绝', () => {
+    expect(validateClaudeCommand('agy --version')).toEqual(['agy', '--version'])
+    expect(validateClaudeCommand('agy usage')).toEqual(['agy', 'usage'])
+    expect(validateClaudeCommand('C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy.exe --version')).toEqual([
+      'C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy.exe',
+      '--version'
+    ])
+    expect(() => validateClaudeCommand('agy plugin list')).toThrow(/只读探测/)
+    expect(() => validateClaudeCommand('agy --version && calc')).toThrow(/元字符/)
+    expect(() => validateClaudeCommand('agy')).toThrow(/只读探测/)
+  })
+
   it('元字符注入拒绝（& | > < % ^ 反引号 换行），含引号剥离后的残留', () => {
     // cmd 管道/重定向
     expect(() => validateClaudeCommand('claude plugin install a & calc')).toThrow(/元字符/)

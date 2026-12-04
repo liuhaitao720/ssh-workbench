@@ -144,12 +144,13 @@ describe('移除 skill', () => {
     const api = await renderApp([userSkill])
     const skills = await openSkills()
     await skills.findAllByText('pdf')
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     fireEvent.click(skills.getByRole('button', { name: '移除' }))
+    const dlg = screen.getByRole('alertdialog')
+    expect(dlg.textContent).toContain('移除 skill “pdf”') // 回收站语义提示
+    fireEvent.click(within(dlg).getByRole('button', { name: '移除' }))
     await waitFor(() =>
       expect(api.removeSkill).toHaveBeenCalledWith(expect.objectContaining({ name: 'pdf' }), undefined) // v1.7.0 cid
     )
-    expect(confirmSpy.mock.calls[0][0]).toContain('移除 skill “pdf”') // 回收站语义提示
     await waitFor(() => expect(api.listSkills).toHaveBeenCalledTimes(4)) // 成功后刷新
   })
 
@@ -157,8 +158,9 @@ describe('移除 skill', () => {
     const api = await renderApp([userSkill])
     const skills = await openSkills()
     await skills.findAllByText('pdf')
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(skills.getByRole('button', { name: '移除' }))
+    const dlg = screen.getByRole('alertdialog')
+    fireEvent.click(within(dlg).getByRole('button', { name: '取消' }))
     await new Promise((r) => setTimeout(r, 0))
     expect(api.removeSkill).not.toHaveBeenCalled()
   })
@@ -168,8 +170,9 @@ describe('移除 skill', () => {
     vi.mocked(api.removeSkill).mockRejectedValue(new Error('路径归属校验失败：越界'))
     const skills = await openSkills()
     await skills.findAllByText('pdf')
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     fireEvent.click(skills.getByRole('button', { name: '移除' }))
+    const dlg = screen.getByRole('alertdialog')
+    fireEvent.click(within(dlg).getByRole('button', { name: '移除' }))
     expect(await skills.findByText(/路径归属校验失败/)).toBeDefined()
   })
 })

@@ -733,13 +733,15 @@ function IconSettings() {
 }
 
 // ── P1 新建任务：agent CLI 选择（claude 缺省；codebuddy 仅本地，远程=禁用） ──
+type AgentChoice = 'claude' | 'codebuddy' | 'agy'
+
 function AgentPick({
   value,
   onChange,
   remote
 }: {
-  value: 'claude' | 'codebuddy'
-  onChange: (v: 'claude' | 'codebuddy') => void
+  value: AgentChoice
+  onChange: (v: AgentChoice) => void
   remote: boolean
 }): React.JSX.Element {
   return (
@@ -761,6 +763,15 @@ function AgentPick({
         onClick={() => onChange('codebuddy')}
       >
         CodeBuddy
+      </button>
+      <button
+        type="button"
+        className={`btn small${value === 'agy' ? ' primary' : ''}`}
+        aria-pressed={value === 'agy'}
+        title="Antigravity CLI（agy；--project 隔离会话，无待答复状态灯）"
+        onClick={() => onChange('agy')}
+      >
+        Antigravity
       </button>
     </div>
   )
@@ -793,8 +804,8 @@ function NewTaskDialog({
   const [providerPick, setProviderPick] = useState<TaskProviderPick>({})
   /** P1/P3 任务级 agent CLI（缺省取设置中心默认 agent；旧数据零迁移） */
   const defaultAgentId = useAppStore((s) => s.uiSettings.defaultAgentId)
-  const [agentId, setAgentId] = useState<'claude' | 'codebuddy'>(
-    defaultAgentId === 'codebuddy' ? 'codebuddy' : 'claude'
+  const [agentId, setAgentId] = useState<AgentChoice>(
+    defaultAgentId === 'codebuddy' || defaultAgentId === 'agy' ? defaultAgentId : 'claude'
   )
 
   // A1：document 级 Escape——旧 overlay onKeyDown 依赖 autoFocus 焦点在弹窗内，
@@ -868,7 +879,10 @@ function NewTaskDialog({
                 if (e.key === 'Enter') submit()
               }}
             />
-            <AgentPick value={agentId} onChange={setAgentId} remote={project.connectionId !== undefined && project.connectionId !== ''} />
+            <>
+              <AgentPick value={agentId} onChange={setAgentId} remote={project.connectionId !== undefined && project.connectionId !== ''} />
+              {agentId === 'agy' && <p className="dialog-hint">{t('newTask.agyHint')}</p>}
+            </>
             <SkipPermsCheck checked={skipPerms} onChange={setSkipPerms} />
             <ProviderPick value={providerPick} onChange={setProviderPick} />
             <div className="dialog-actions">
@@ -883,7 +897,10 @@ function NewTaskDialog({
         ) : (
           <>
             <p className="dialog-hint">{t('newTask.isolationHint')}</p>
-            <AgentPick value={agentId} onChange={setAgentId} remote={project.connectionId !== undefined && project.connectionId !== ''} />
+            <>
+              <AgentPick value={agentId} onChange={setAgentId} remote={project.connectionId !== undefined && project.connectionId !== ''} />
+              {agentId === 'agy' && <p className="dialog-hint">{t('newTask.agyHint')}</p>}
+            </>
             <SkipPermsCheck checked={skipPerms} onChange={setSkipPerms} />
             <ProviderPick value={providerPick} onChange={setProviderPick} />
             <div className="dialog-actions">

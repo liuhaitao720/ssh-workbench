@@ -89,6 +89,7 @@ export function changeFontSize(delta: number): number {
     }
     window.cwb.ptyResize(taskId, term.cols, term.rows)
   }
+  window.dispatchEvent(new CustomEvent('cwb-term-font-change'))
   return next
 }
 
@@ -118,6 +119,7 @@ export function changeFontFamily(family: string): string {
     }
     window.cwb.ptyResize(taskId, term.cols, term.rows)
   }
+  window.dispatchEvent(new CustomEvent('cwb-term-font-change'))
   return family
 }
 
@@ -780,6 +782,15 @@ export function TerminalPanel() {
   const terminalTheme = useAppStore((s) => (s.termFollowsTheme ? s.effectiveTheme : 'dark'))
 
   useEffect(() => {
+    const onZoom = (ev: Event): void => {
+      const delta = (ev as CustomEvent<{ delta?: number }>).detail?.delta
+      if (typeof delta === 'number' && delta !== 0) changeFontSize(delta)
+    }
+    window.addEventListener('cwb-term-font-zoom', onZoom)
+    return () => window.removeEventListener('cwb-term-font-zoom', onZoom)
+  }, [])
+
+  useEffect(() => {
     for (const term of terminalCache.values()) {
       applyTermTheme(term, terminalTheme)
     }
@@ -843,11 +854,7 @@ export function TerminalPanel() {
         <div
           key={r.id}
           className="term-local-host"
-          style={
-            activeTermLocalId === r.id
-              ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }
-              : { display: 'none' }
-          }
+          style={activeTermLocalId === r.id ? undefined : { display: 'none' }}
         >
           <LocalTerminal record={r} />
         </div>

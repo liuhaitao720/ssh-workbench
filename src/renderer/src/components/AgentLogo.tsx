@@ -25,6 +25,22 @@ const CODEBUDDY_PATHS = [
 ]
 
 export function AgentLogo({ agentId, size = 14, ...rest }: AgentLogoProps): ReactElement {
+  if (agentId === 'agy') {
+    // agy 无内置 SVG 品牌资源：用蓝色圆底字母 A 区分（不复用 Claude 星标）
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+        focusable="false"
+        {...rest}
+      >
+        <circle cx="12" cy="12" r="11" fill="#3b82f6" />
+        <path d="M12 5l6 14h-2.6l-1.3-3.2H9.9L8.6 19H6l6-14zm0 5.1L10.5 14h3L12 10.1z" fill="#fff" />
+      </svg>
+    )
+  }
   if (agentId === 'codebuddy') {
     return (
       <svg

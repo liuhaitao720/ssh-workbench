@@ -10,6 +10,7 @@ import { TermHost, type TermHostHandle } from './TermHost'
 export function LocalTerminal({ record }: { record: TermLocalRecord }): React.JSX.Element {
   const tr = useI18n()
   const reopen = useAppStore((s) => s.reopenTermLocal)
+  const active = useAppStore((s) => s.activeTermLocalId === record.id)
   const hostRef = useRef<TermHostHandle | null>(null)
 
   useEffect(() => subscribeTermLocalData(record.id, (d) => hostRef.current?.write(d)), [record.id])
@@ -17,7 +18,7 @@ export function LocalTerminal({ record }: { record: TermLocalRecord }): React.JS
   const shellName = record.shell.split(/[\\/]/).pop() ?? record.shell
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+    <div className="term-local-wrap">
       <div className="ctxbar">
         <span className="mono">{shellName}</span>
         <span className="path" title={record.cwd}>
@@ -37,6 +38,7 @@ export function LocalTerminal({ record }: { record: TermLocalRecord }): React.JS
         </div>
       ) : (
         <TermHost
+          active={active}
           onInput={(d) => window.cwb.termLocalWrite(record.id, d)}
           onResize={(c, r) => window.cwb.termLocalResize(record.id, c, r)}
           handleRef={(h) => {

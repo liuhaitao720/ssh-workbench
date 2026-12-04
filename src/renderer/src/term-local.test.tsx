@@ -1,5 +1,7 @@
 // 第 2 步 W1/W2 本机终端与纯 SSH 无副作用（确认单 2.1–2.6 / 6.5；design-r1 W1/W2）
 import './test-setup'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TermLocalExitEvent } from '../../shared/types'
@@ -28,7 +30,8 @@ afterEach(() => {
     gitPanel: null,
     gitActive: false,
     reviewActive: false,
-    activeTaskId: null
+    activeTaskId: null,
+    connectionStates: {}
   })
 })
 
@@ -79,6 +82,119 @@ describe('第 2 步 W1 本机终端（确认单 2.1–2.6）', () => {
     fireEvent.keyDown(overlay, { key: 'Enter' })
     await waitFor(() => expect(vi.mocked(api.termLocalOpen).mock.calls).toHaveLength(2))
   })
+
+  it('标题栏标签状态与连接胶囊跟随本机终端（与 Git 面板同口径互切）', async () => {
+    const pLocalB = makeProject({ id: 'plb', name: '新项目', dir: 'D:\\proj-b', isGit: true })
+    const api = installCwbMock({ projects: [pLocal, pLocalB, pRemote], tasks: [tLocal, tRemote], connections: [conn1] })
+    render(<App />)
+    await act(async () => {})
+    act(() => {
+      useAppStore.setState({
+        activeTaskId: 'tr',
+        openTaskIds: ['tr'],
+        connectionStates: { c1: { state: 'connected' } }
+      })
+    })
+    const remoteTaskTab = screen.getByRole('tab', { name: /远程-远程活/ })
+    expect(remoteTaskTab.getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('tab-conn').textContent).toContain('VM-Dev')
+
+    // 通过 Git 面板切到新项目后点「终端」→ 打开新项目目录的本机终端，且标签高亮与连接状态同步切换
+    act(() => useAppStore.getState().openGitPanel('plb'))
+    expect(screen.getByTestId('git-tab').getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('tab-conn').textContent).toContain('本机')
+
+    fireEvent.click(screen.getByTestId('tab-term'))
+    await waitFor(() => expect(api.termLocalOpen).toHaveBeenCalledWith('D:\\proj-b'))
+    const termTab = screen.getByTestId('term-tab')
+    expect(termTab.getAttribute('aria-selected')).toBe('true')
+    expect(termTab.classList.contains('active')).toBe(true)
+    expect(termTab.getAttribute('title')).toContain('D:\\proj-b')
+    expect(remoteTaskTab.getAttribute('aria-selected')).toBe('false')
+    expect(screen.getByTestId('git-tab').getAttribute('aria-selected')).toBe('false')
+    expect(screen.getByTestId('tab-conn').textContent).toContain('本机')
+
+    // 点回 Git 面板（或任务 tab）→ activeTermLocalId 清空，互斥生效
+    fireEvent.click(screen.getByTestId('git-tab'))
+    expect(useAppStore.getState().activeTermLocalId).toBeNull()
+    expect(screen.getByTestId('git-tab').getAttribute('aria-selected')).toBe('true')
+    expect(termTab.getAttribute('aria-selected')).toBe('false')
+
+    // jumpToTab / cycleTab 切到 term 项 → 重新激活终端标签而非落到 SSH
+    const seq = useAppStore.getState()
+    const termIdx = 1 // [tr, term(tl-mock), git]
+    expect(seq.termLocals).toHaveLength(1)
+    act(() => useAppStore.getState().jumpToTab(termIdx))
+    expect(useAppStore.getState().activeTermLocalId).toBe('tl-mock')
+    expect(useAppStore.getState().sshActive).toBe(false)
+    expect(screen.getByTestId('term-tab').getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('常规功能：无选中右键快速粘贴、Ctrl+V / Shift+Insert 粘贴、Shift+右键全选后右键智能复制、清屏', async () => {
+    const api = installCwbMock({ projects: [pLocal], tasks: [tLocal] })
+    await openLocalViaCapsule(api)
+    const host = document.querySelector('.term-local-host .term-host') as HTMLElement
+    expect(host).not.toBeNull()
+
+    // 1. 无选中普通右键 → 直接快速粘贴（不弹菜单）
+    vi.mocked(api.clipboardReadText).mockResolvedValue('quick-paste')
+    fireEvent.contextMenu(host)
+    await waitFor(() => expect(api.termLocalWrite).toHaveBeenCalledWith('tl-mock', 'quick-paste'))
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    // 2. Ctrl+V / Shift+Insert 快捷键粘贴
+    const ta = host.querySelector('.xterm-helper-textarea') as HTMLTextAreaElement
+    expect(ta).not.toBeNull()
+    vi.mocked(api.termLocalWrite).mockClear()
+    vi.mocked(api.clipboardReadText).mockResolvedValue('ctrl-v-text')
+    fireEvent.keyDown(ta, { key: 'v', ctrlKey: true })
+    await waitFor(() => expect(api.termLocalWrite).toHaveBeenCalledWith('tl-mock', 'ctrl-v-text'))
+
+    vi.mocked(api.termLocalWrite).mockClear()
+    vi.mocked(api.clipboardReadText).mockResolvedValue('shift-ins-text')
+    fireEvent.keyDown(ta, { key: 'Insert', shiftKey: true })
+    await waitFor(() => expect(api.termLocalWrite).toHaveBeenCalledWith('tl-mock', 'shift-ins-text'))
+
+    // 3. 写入内容后 Shift+右键 → 全选 → 普通右键智能复制（并清选中，下次右键可再次粘贴）
+    const emitData = vi.mocked(api.onTermLocalData).mock.calls[0]?.[0]
+    expect(emitData).toBeDefined()
+    act(() => emitData!({ id: 'tl-mock', data: 'local-hello\r\n' }))
+    fireEvent.contextMenu(host, { shiftKey: true })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '全选' }))
+
+    vi.mocked(api.termLocalWrite).mockClear()
+    fireEvent.contextMenu(host)
+    expect(api.clipboardWriteText).toHaveBeenCalledWith(expect.stringContaining('local-hello'))
+    expect(api.termLocalWrite).not.toHaveBeenCalled()
+
+    // 4. Shift+右键 → 清屏、Ctrl+Shift+V、Shift+右键粘贴
+    fireEvent.contextMenu(host, { shiftKey: true })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '清屏' }))
+    vi.mocked(api.clipboardReadText).mockResolvedValue('menu-paste')
+    fireEvent.contextMenu(host, { shiftKey: true })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '粘贴' }))
+    await waitFor(() => expect(api.termLocalWrite).toHaveBeenCalledWith('tl-mock', 'menu-paste'))
+  })
+
+  it('显示区域随容器/窗口铺满变化：term-local-host 继承 100% 宽高且 window resize 触发 fit 同步', async () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/renderer/src/styles.css'), 'utf8')
+    expect(css).toContain('.term-local-host{width:100%;height:100%;')
+    expect(css).toContain('.term-local-wrap{width:100%;height:100%;')
+    expect(css).toContain('.term-local-host .term-host{flex:1 1 0;width:100%;height:auto;')
+
+    const api = installCwbMock({ projects: [pLocal], tasks: [tLocal] })
+    await openLocalViaCapsule(api)
+    const localHost = document.querySelector('.term-local-host') as HTMLElement
+    const mount = localHost.querySelector('.term-host-mount') as HTMLElement
+    expect(localHost.querySelector('.term-local-wrap')).not.toBeNull()
+    expect(mount).not.toBeNull()
+    // 模拟非零尺寸容器并触发 resize → termLocalResize 同步新尺寸
+    Object.defineProperty(mount, 'offsetWidth', { configurable: true, value: 960 })
+    Object.defineProperty(mount, 'offsetHeight', { configurable: true, value: 640 })
+    vi.mocked(api.termLocalResize).mockClear()
+    fireEvent(window, new Event('resize'))
+    await waitFor(() => expect(api.termLocalResize).toHaveBeenCalled())
+  })
 })
 
 describe('第 2 步 W2 纯 SSH 无副作用与上下文终端（确认单 6.5 / 2.5）', () => {
@@ -96,7 +212,10 @@ describe('第 2 步 W2 纯 SSH 无副作用与上下文终端（确认单 6.5 / 
     render(<App />)
     await act(async () => {})
     act(() => {
-      useAppStore.setState({ activeTaskId: 'tr', openTaskIds: ['tr'] })
+      useAppStore.setState({
+        activeTaskId: 'tr',
+        openTaskIds: ['tr']
+      })
     })
     fireEvent.click(screen.getByTestId('tab-term'))
     await waitFor(() => expect(api.openSshShell).toHaveBeenCalledWith('c1'))

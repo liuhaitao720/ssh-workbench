@@ -439,9 +439,9 @@ describe('v2.2.1 裸进零注入（用户指令：纯 SSH 终端直接连接，�
     // 终端 cd 后回报 cwd=/home/dev/r → 面板跟随导航（真 OSC 处理器→store→面板）
     act(() => emit!({ connectionId: 'c1', data: '\u001b]7;file://h/home/dev/r\u0007' }))
     await waitFor(() => expect(api.listRemoteFiles).toHaveBeenCalledWith('c1', '/home/dev/r'))
-    // 面板手动切走（🏠 回家目录）——面板自身发起，不经跟随
+    // 面板手动切走（回到用户主目录）——面板自身发起，不经跟随
     vi.mocked(api.listRemoteFiles).mockClear()
-    fireEvent.click(screen.getByText('🏠'))
+    fireEvent.click(screen.getByRole('button', { name: '回到用户主目录（~）' }))
     await waitFor(() => expect(api.listRemoteFiles).toHaveBeenCalled())
     // 终端没动：OSC 再报同一 cwd——去重不产 seq，面板不被拽回（无新导航）
     vi.mocked(api.listRemoteFiles).mockClear()

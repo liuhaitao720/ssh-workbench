@@ -3,6 +3,8 @@ import type { SkillInfo, SkillMarketEntry, SkillMarketplaceInfo } from '../../..
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { CliOutputView } from './CliOutputView'
+import { SettingsConfirmModal } from './settings/SettingsPrimitives'
+import type { ConfirmPromptState } from './settings/SettingsPrimitives'
 
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -58,6 +60,7 @@ export function SkillsSection({ cid }: { cid?: string }) {
   const [refreshing, setRefreshing] = useState(false)
   /** v1.2.1 正在切换启用状态的插件 id（按钮禁用防连点） */
   const [togglingPluginId, setTogglingPluginId] = useState<string | null>(null)
+  const [confirmPrompt, setConfirmPrompt] = useState<ConfirmPromptState | null>(null)
 
   const refresh = async () => {
     try {
@@ -235,14 +238,21 @@ export function SkillsSection({ cid }: { cid?: string }) {
     }
   }
 
-  const removeSkill = async (skill: SkillInfo) => {
-    if (!window.confirm(t('skills.removeConfirm', { name: skill.name }))) return
-    try {
-      await window.cwb.removeSkill(skill, cid)
-      await refresh()
-    } catch (err) {
-      setListError(errMsg(err)) // realpath 归属校验失败等行内提示
-    }
+  const removeSkill = (skill: SkillInfo) => {
+    setConfirmPrompt({
+      title: t('skills.confirmRemoveTitle'),
+      body: t('skills.removeConfirm', { name: skill.name }),
+      confirmLabel: t('common.remove'),
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await window.cwb.removeSkill(skill, cid)
+          await refresh()
+        } catch (err) {
+          setListError(errMsg(err)) // realpath 归属校验失败等行内提示
+        }
+      }
+    })
   }
 
   /**
@@ -330,7 +340,7 @@ export function SkillsSection({ cid }: { cid?: string }) {
         <div className="skills-body">
           {tab === 'installed' && (
             <div className="skills-pane" role="tabpanel" id="skill-panel-installed" aria-labelledby="skill-tab-installed">
-              <div className="skills-matrix">
+              <div className="skills-matrix settings-card">
                 <div className="card-head">
                   <h3>{t('skills.matrixTitle')}</h3>
                   <span className={mismatch.length === 0 ? 'pill' : 'pill warn'} data-testid="skill-mismatch">
@@ -597,6 +607,7 @@ export function SkillsSection({ cid }: { cid?: string }) {
             {t('skills.effectHint')}
           </div>
         )}
+        <SettingsConfirmModal prompt={confirmPrompt} onClose={() => setConfirmPrompt(null)} />
       </div>
   )
 }

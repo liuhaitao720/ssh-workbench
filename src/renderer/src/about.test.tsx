@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { CwbApiMock } from './test-helpers'
 import type { AppSettings } from '../../shared/types'
+import pkg from '../../../package.json'
+import { APP_VERSION } from './app-info'
 import { App } from './App'
 import { installCwbMock, makeProject } from './test-helpers'
 import { useAppStore } from './store'
@@ -75,7 +77,7 @@ describe('关于并入设置中心（v1.2.2：侧栏只留 Skills / 设置）', 
     const s = await openAbout()
     expect(s.getByRole('button', { name: /^关于/ }).getAttribute('aria-current')).toBe('true')
     expect(s.getByText('SSH Workbench')).toBeDefined()
-    expect(s.getByText(/版本 v2\.4\.1/)).toBeDefined()
+    expect(s.getByText(new RegExp(`版本 v${APP_VERSION.replaceAll('.', '\\.')}`))).toBeDefined()
     expect(s.getByText('作者 Liu Haitao')).toBeDefined()
     expect(s.getByText('MIT')).toBeDefined() // 许可证链接锚点
     // v1.2.2：应用更新并进来（左栏不再有单独的「应用更新」导航项）
@@ -86,19 +88,26 @@ describe('关于并入设置中心（v1.2.2：侧栏只留 Skills / 设置）', 
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 
-  it('关于页版本号后用链接打开随版本发布的内置使用帮助', async () => {
-    await renderApp()
+  it('关于页版本号后用链接打开随版本发布的内置使用帮助（支持 Markdown 渲染）', async () => {
+    const api = await renderApp()
+    vi.mocked(api.helpGet).mockResolvedValueOnce({
+      text: '# 使用帮助\n\n## 场景一\n\n- **claude**：测试内容与 `codebuddy --version`\n\n> 提示说明'
+    })
     const s = await openAbout()
     fireEvent.click(s.getByRole('button', { name: '使用帮助' }))
     const help = await screen.findByRole('dialog', { name: '使用帮助' })
-    expect(within(help).getByText(/测试内容/)).toBeDefined()
+    expect(await within(help).findByRole('heading', { level: 1, name: '使用帮助' })).toBeDefined()
+    expect(within(help).getByRole('heading', { level: 2, name: '场景一' })).toBeDefined()
+    expect(within(help).getByText(/测试内容与/)).toBeDefined()
+    expect(within(help).getByText('codebuddy --version').tagName).toBe('CODE')
     fireEvent.click(within(help).getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '使用帮助' })).toBeNull())
   })
 
-  it('侧栏显示 v2.1.1 纯文本版本号（不可点）', async () => {
+  it('侧栏显示纯文本版本号且与 package.json 保持同步（不可点）', async () => {
+    expect(APP_VERSION).toBe(pkg.version)
     await renderApp()
-    expect(document.querySelector('.version-text')?.textContent).toContain('v2.4.1')
+    expect(document.querySelector('.version-text')?.textContent).toContain(`v${APP_VERSION}`)
     expect(screen.queryByRole('button', { name: /^v1\./ })).toBeNull()
   })
 
@@ -110,11 +119,11 @@ describe('关于并入设置中心（v1.2.2：侧栏只留 Skills / 设置）', 
     expect(s.getByRole('button', { name: /^通用/ }).getAttribute('aria-current')).toBe('true')
 
     fireEvent.click(s.getByRole('button', { name: /^关于/ }))
-    expect(s.getByText(/版本 v2\.4\.1/)).toBeDefined()
+    expect(s.getByText(new RegExp(`版本 v${APP_VERSION.replaceAll('.', '\\.')}`))).toBeDefined()
     expect(s.getByRole('button', { name: /^关于/ }).getAttribute('aria-current')).toBe('true')
 
     fireEvent.click(s.getByRole('button', { name: /^通用/ }))
-    expect(s.queryByText(/版本 v2\.4\.1/)).toBeNull() // 关于分类内容随切换卸载
+    expect(s.queryByText(new RegExp(`版本 v${APP_VERSION.replaceAll('.', '\\.')}`))).toBeNull() // 关于分类内容随切换卸载
     expect(s.getByRole('radiogroup', { name: '界面主题' })).toBeDefined()
   })
 

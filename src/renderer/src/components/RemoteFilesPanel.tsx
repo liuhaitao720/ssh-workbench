@@ -3,9 +3,10 @@ import { createPortal } from 'react-dom'
 import type { RemoteFileEntry, TransferItem } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
-import { escapeStackSize } from '../hooks/escape-stack'
+import { pushEscape } from '../hooks/escape-stack'
+import { Icon } from './icons'
 import { SidebarMenu } from './SidebarMenu'
-import { computeTransfersPos, TransfersPopoverContent } from './TransfersPopover'
+import { computeTransfersPos, fmtTransferSize, TransfersPopoverContent } from './TransfersPopover'
 import { compressNameError, defaultCompressName } from '../../../shared/remote-compress'
 
 /** 兼容既有测试/外部引用：定位函数迁至 TransfersPopover 共享模块 */
@@ -590,50 +591,86 @@ useEffect(() => {
       <div className="files-toolbar">
         <button
           type="button"
-          className="btn small"
+          className="btn small files-tool-btn"
           title={t('files.goHome')}
+          aria-label={t('files.goHome')}
           onClick={() => load(undefined)}
         >
-          🏠
-        </button>
-        <button type="button" className="btn small" disabled={st.path === '' || st.path === '/'} onClick={goUp} title="Alt+↑">
-          ↑
-        </button>
-        <button type="button" className="btn small" disabled={historyRef.current.length === 0} onClick={goBack}>
-          ←
-        </button>
-        <button type="button" className="btn small" onClick={() => load(st.path, false)} title="F5">
-          ⟳
-        </button>
-        <button type="button" className="btn small" onClick={() => void mkdir()}>
-          ＋
+          <Icon name="home" size={13} />
         </button>
         <button
           type="button"
-          className="btn small danger"
+          className="btn small files-tool-btn"
+          disabled={st.path === '' || st.path === '/'}
+          onClick={goUp}
+          title={`${t('files.goUp')} (Alt+↑)`}
+          aria-label={t('files.goUp')}
+        >
+          <Icon name="arrow-up" size={13} />
+        </button>
+        <button
+          type="button"
+          className="btn small files-tool-btn"
+          disabled={historyRef.current.length === 0}
+          onClick={goBack}
+          title={t('files.goBack')}
+          aria-label={t('files.goBack')}
+        >
+          <Icon name="arrow-left" size={13} />
+        </button>
+        <button
+          type="button"
+          className="btn small files-tool-btn"
+          onClick={() => load(st.path, false)}
+          title={`${t('files.refreshDir')} (F5)`}
+          aria-label={t('files.refreshDir')}
+        >
+          <Icon name="refresh" size={13} />
+        </button>
+        <button
+          type="button"
+          className="btn small files-tool-btn"
+          onClick={() => void mkdir()}
+          title={t('files.newFolder')}
+          aria-label={t('files.newFolder')}
+        >
+          <Icon name="plus" size={13} />
+        </button>
+        <button
+          type="button"
+          className="btn small danger files-tool-btn"
           disabled={selected.size === 0}
           title={t('files.deleteSelected')}
+          aria-label={t('files.deleteSelected')}
           data-testid="btn-delete-selected"
           onClick={() => void removeSelected()}
         >
-          🗑 {selected.size > 0 ? `(${selected.size})` : ''}
+          <Icon name="trash" size={13} />
+          {selected.size > 0 && <span>({selected.size})</span>}
         </button>
         {/* v2.2.4 压缩选中（tar.gz）：多选/框选后的批量入口；单行走右键菜单 */}
         <button
           type="button"
-          className="btn small"
+          className="btn small files-tool-btn"
           disabled={selected.size === 0}
           title={t('files.compressSelected')}
+          aria-label={t('files.compressSelected')}
           data-testid="btn-compress-selected"
           onClick={() => openCompress([...selected])}
         >
-          📦 {selected.size > 0 ? `(${selected.size})` : ''}
+          <Icon name="package" size={13} />
+          {selected.size > 0 && <span>({selected.size})</span>}
         </button>
         {/* v2.1.7 传输记录（FinalShell 式）：右上角按钮 + 弹出面板（底部内嵌条移除） */}
         <TransfersButton connectionId={connectionId} connName={connName} />
         <span style={{ flex: 1 }} />
-        <button type="button" className="btn small primary" onClick={() => void pickAndUpload(true, true)}>
-          ⬆ {t('files.upload')}
+        <button
+          type="button"
+          className="btn small primary files-tool-btn"
+          onClick={() => void pickAndUpload(true, true)}
+        >
+          <Icon name="upload" size={12} />
+          {t('files.upload')}
         </button>
       </div>
       <div
@@ -742,25 +779,33 @@ useEffect(() => {
             <span className="files-mtime">{f.mtimeMs > 0 ? fmtTime(f.mtimeMs) : ''}</span>
             <span className="files-acts">
               {!f.isDir && (
-                <button type="button" className="btn small" title={t('files.download')} onClick={() => download(f)}>
-                  ⬇
+                <button
+                  type="button"
+                  className="btn small files-act-btn"
+                  title={t('files.download')}
+                  aria-label={t('files.download')}
+                  onClick={() => download(f)}
+                >
+                  <Icon name="download" size={12} />
                 </button>
               )}
               <button
                 type="button"
-                className="btn small"
+                className="btn small files-act-btn"
                 title={t('common.edit')}
+                aria-label={t('common.edit')}
                 onClick={() => setRenaming({ from: f.name, value: f.name })}
               >
-                ✎
+                <Icon name="pencil" size={12} />
               </button>
               <button
                 type="button"
-                className="btn small danger"
+                className="btn small danger files-act-btn"
                 title={t('common.remove')}
+                aria-label={t('common.remove')}
                 onClick={() => void remove(f)}
               >
-                🗑
+                <Icon name="trash" size={12} />
               </button>
             </span>
           </div>
@@ -1073,7 +1118,7 @@ function TransfersButton({ connectionId, connName }: { connectionId: string; con
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 开合时装/卸
   }, [open])
 
-  // 点击外部收起（弹层在 portal 里不在 slot 子树——按两个 ref 判定）；Esc 同
+  // 点击外部收起（弹层在 portal 里不在 slot 子树——按两个 ref 判定）；Esc 走共享栈
   useEffect(() => {
     if (!open) return
     const onDown = (ev: MouseEvent): void => {
@@ -1082,16 +1127,11 @@ function TransfersButton({ connectionId, connName }: { connectionId: string; con
         setOpen(false)
       }
     }
-    const onKey = (ev: KeyboardEvent): void => {
-      // v2.3.0（2.12）：Esc 栈非空时让位——栈顶浮层自己消费 Esc，一次只关最上层
-      if (escapeStackSize() > 0) return
-      if (ev.key === 'Escape') setOpen(false)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
+    const offEsc = pushEscape(() => setOpen(false))
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
+      offEsc()
     }
   }, [open])
 
@@ -1100,14 +1140,6 @@ function TransfersButton({ connectionId, connName }: { connectionId: string; con
   const totalBytes = active.reduce((n, i) => n + i.totalBytes, 0)
   const doneBytes = active.reduce((n, i) => n + i.transferredBytes, 0)
   const pct = totalBytes > 0 ? Math.round((doneBytes / totalBytes) * 100) : 0
-  const speed = (() => {
-    let sum = 0
-    for (const i of active) {
-      if (i.status !== 'active') continue
-      sum += i.transferredBytes
-    }
-    return sum > 0 ? fmtSize(Math.max(1, sum / 4)) + '/s≈' : ''
-  })()
 
   // 新活动项 → 自动弹出一次（全部结束后重置）
   const hasActive = active.length > 0
@@ -1123,7 +1155,7 @@ function TransfersButton({ connectionId, connName }: { connectionId: string; con
   const badge = failed.length > 0 ? failed.length : active.length
   const title =
     active.length > 0
-      ? `${t('files.xferBtn')} · ${t('files.xferBtnActive', { n: String(active.length), pct: String(pct) })}${speed !== '' ? ` · ${speed}` : ''}`
+      ? `${t('files.xferBtn')} · ${t('files.xferBtnActive', { n: String(active.length), pct: String(pct) })}${totalBytes > 0 ? ` · ${fmtTransferSize(doneBytes)}/${fmtTransferSize(totalBytes)}` : ''}`
       : items.length > 0
         ? `${t('files.xferBtn')}（${items.length}）`
         : t('files.xferBtn')

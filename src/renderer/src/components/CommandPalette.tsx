@@ -125,9 +125,17 @@ function timeOf(iso: string): number {
  * Git 面板已开则沿用它，否则选中项目，再否则首个 git 项目；都没有返回 null。
  */
 export function resolveGitWorkbenchTarget(
-  s: Pick<StoreState, 'projects' | 'selectedProjectId' | 'gitPanel' | 'tasks' | 'activeTaskId'>
+  s: Pick<StoreState, 'projects' | 'selectedProjectId' | 'gitPanel' | 'tasks' | 'activeTaskId'> &
+    Partial<Pick<StoreState, 'activeTermLocalId' | 'termLocals'>>
 ): string | null {
   if (s.gitPanel !== null) return s.gitPanel.projectId
+  if (s.activeTermLocalId !== undefined && s.activeTermLocalId !== null && s.termLocals !== undefined) {
+    const term = s.termLocals.find((t) => t.id === s.activeTermLocalId)
+    if (term !== undefined) {
+      const byTerm = s.projects.find((p) => p.id === term.projectId && p.isGit)
+      if (byTerm !== undefined) return byTerm.id
+    }
+  }
   // v2.3.0 真机验收更正（2026-11-30，所有者反馈「顶部 Git 打开的是本地 git 项目而不是当前项目」）：
   // 与右缘竖条 reviewEntry 同语义——任务上下文优先：当前前台任务的项目（isGit）→
   // 选中项目（isGit）→ 首个 git 项目；都没有则 null（胶囊 aria-disabled）

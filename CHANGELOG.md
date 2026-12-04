@@ -2,6 +2,18 @@
 
 SSH Workbench 版本更新说明（新版本在前；应用内「设置 → 应用更新」读取本文件展示）。v1.5.0 前产品名为 Claude Workbench。
 
+## 2.5.0
+
+> Antigravity CLI（`agy`）接入与设置中心结构/无障碍/模块化重构。
+
+- **新增 Antigravity CLI（`agy`）支持**：新增 `agyAdapter` 适配器并接入 Agent 注册表（Claude Code / CodeBuddy Code / Antigravity CLI 三者并列可选）；按 `--project <任务ID>` 隔离会话、`-c` 恢复，不注入 Claude provider 环境变量，使用 `AgentLogo` 蓝底 `A` 图标区分标识；`CliRunner` 白名单放行只读探测 `agy --version` 与 `agy usage`，设置中心「Agent CLI」页新增 Antigravity 标签与实时版本/登录探测（修正非 0 退出误判已登录及远程作用域摘要漏显 `Antigravity` 的问题）
+- **设置中心模块化拆分与结构修复**：将 `SettingsDialog` 拆分为 `GeneralSection`、`ProvidersSection`、`CliSection`、`ProxySection`、`NotifySection`、`AboutSection` 与 `SettingsPrimitives`，保留 v2.4.1 分组导航、Agent 三标签与内置使用帮助；修复本地代理轮询条件错写成 `providers` 的 bug、远程代理面板（`RemoteProxyPanel`）与顶部作用域 `cid` 不同步的问题，以及作用域/配置异步加载竞态覆盖
+- **交互与无障碍改进**：设置中心与 Skills 中的删除/安装/升级/退出登录等破坏性确认统一改用应用内 `SettingsConfirmModal`（`ConfirmDialog`），替代阻塞式原生 `window.confirm`；API 密钥与 SSH 密码/口令输入框新增显示/隐藏切换按钮；终端字号支持步进微调按钮与合法范围失焦收敛；Webhook 通知新增未保存变更提示；连接表单校验失败聚焦对应字段并标注 `aria-invalid`；作用域条支持 `ArrowLeft` / `ArrowRight` / `Home` / `End` 键盘切换，左栏导航项新增图标与禁用态样式，修复浅色主题下部分辅助文字对比度与 `.provider-fmt.openai` 样式类名拼写错误
+- **设置页视觉与布局精简优化**：对齐弹窗标题栏与右上角图标关闭按钮，将 `aria-live` 状态播报转为视觉隐藏的读屏专用区；调整设置弹窗高度占比（`min(740px, calc(100vh - 48px))`）并收敛导航与卡片垂直间距，消除本机打开「通用」首屏时的冗余滚动条；统一通用、Agent、远程代理、Webhook、Skills 与关于页的 `--bg-panel` 卡片表面层次与单栏阅读宽度；通知事件与桌面提醒复选框收整为双列网格、数字输入框对齐 `.settings-num` 样式，Antigravity 标签按「状态总览 / 安装与登录」双卡分块呈现
+- **版本显示同步与内置使用帮助 Markdown 渲染**：将渲染层 `APP_VERSION`（左上角侧栏与「关于」页）同步更新至 `2.5.0` 并增加与 `package.json` 的自动一致性校验；「关于 → 使用帮助」由原始 `<pre>` 文本升级为 `MarkdownView` 只读排版视图，完整支持标题、嵌套列表、代码块、引用块、GFM 表格与安全外链渲染
+- **文件浮窗与文件传输浮窗重构**：`.xfer-pop` 宽度调整为 `440px`（窄屏自适应）并改用四列等齐栅格（消灭 `48px` 文件名截断与完成/失败行列错位），移除 `/4` 伪速率改为准确字节进度展示并展示错误明细；`.term-files-pop` 新增相对子目录显示、外点关闭、`×` 关闭钮、传输详情入口与统一 `.prog` 进度条，接入共享 Esc 栈保证先关传输浮窗再关文件浮窗；远程文件面板工具栏/行内动作及传输浮窗全面使用 SVG `<Icon />`、`aria-label` 与语义主题色令牌
+- **本机终端标签栏状态定位与常规功能补齐**：修复打开本机终端时 `TabBar` 未跟踪 `activeTermLocalId` 导致标签高亮与滚动位置停留在原任务页签的问题；修复 `.term-local-host` 在非 flex 容器 `.terminal-panel` 下因 `flex: 1` 失效导致显示区域过小且不随窗口缩放的问题（改为 `100%` 宽高透传并联动 `ResizeObserver` / `window.resize` 重算 `fit`）；同步更新标题栏连接状态胶囊、前台上下文优先级、`jumpToTab` 本机终端跳转与切回互斥清理；补齐右键快速粘贴 / 选中即复制、Shift+右键菜单（复制/粘贴/全选/清屏）、`Ctrl+V`/`Ctrl+Shift+V`/`Shift+Insert`、`Ctrl+C`/`Ctrl+Shift+C`/`Ctrl+Insert`、`Ctrl+=`/`-` 及 `Ctrl+滚轮` 缩放、Unicode11/WebLinks 与字体/主题同步
+
 ## 2.4.5
 
 > 交付物清单自动声明、远程账号切换与清空后同名文件识别。

@@ -89,30 +89,33 @@ export function NotifyEventsAnswer({ cid }: { cid?: string }) {
   return (
     <div className="notify-advanced" data-testid="notify-advanced">
       <p className="form-subtitle">{t('settings.notifyEventsTitle')}</p>
-      {(
-        [
-          ['awaiting', 'settings.notifyEventAwaiting'],
-          ['stop', 'settings.notifyEventStop'],
-          ['stopFailure', 'settings.notifyEventStopFailure'],
-          ['exit', 'settings.notifyEventExit']
-        ] as const
-      ).map(([key, label]) => (
-        <label key={key} className="dialog-check">
-          <input
-            type="checkbox"
-            checked={events[key]}
-            onChange={(e) => void patchEvents({ [key]: e.target.checked })}
-          />
-          {t(label)}
-        </label>
-      ))}
+      <div className="notify-check-grid">
+        {(
+          [
+            ['awaiting', 'settings.notifyEventAwaiting'],
+            ['stop', 'settings.notifyEventStop'],
+            ['stopFailure', 'settings.notifyEventStopFailure'],
+            ['exit', 'settings.notifyEventExit']
+          ] as const
+        ).map(([key, label]) => (
+          <label key={key} className="dialog-check">
+            <input
+              className="switch-input"
+              type="checkbox"
+              checked={events[key]}
+              onChange={(e) => void patchEvents({ [key]: e.target.checked })}
+            />
+            {t(label)}
+          </label>
+        ))}
+      </div>
       <p className="hint-small">{t('settings.notifyEventsHint')}</p>
 
-      <p className="form-subtitle" style={{ marginTop: 12 }}>
-        {t('settings.answerTitle')}
-      </p>
+      <div className="notify-subblock">
+        <p className="form-subtitle">{t('settings.answerTitle')}</p>
       <label className="dialog-check">
         <input
+          className="switch-input"
           type="checkbox"
           checked={answer.enabled}
           onChange={(e) => void patchAnswer({ enabled: e.target.checked })}
@@ -125,10 +128,11 @@ export function NotifyEventsAnswer({ cid }: { cid?: string }) {
           presence: answer.presenceMin
         })}
       </p>
-      <div className="form-row">
+      <div className="notify-num-grid">
         <label className="form-field">
           <span>{t('settings.answerTtl')}</span>
           <input
+            className="settings-num"
             type="number"
             min={60}
             max={86400}
@@ -144,6 +148,7 @@ export function NotifyEventsAnswer({ cid }: { cid?: string }) {
         <label className="form-field">
           <span>{t('settings.answerPresence')}</span>
           <input
+            className="settings-num"
             type="number"
             min={1}
             max={1440}
@@ -161,6 +166,7 @@ export function NotifyEventsAnswer({ cid }: { cid?: string }) {
         {tunnelText()}
         {state !== undefined ? ` · ${t('settings.answerPendingCount', { count: state.pendingCount })}` : ''}
       </p>
+      </div>
       {error !== '' && <p className="inline-error">{error}</p>}
     </div>
   )

@@ -21,7 +21,7 @@ import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
 import { Icon } from './icons'
-import { computeTransfersPos, TransfersPopoverContent } from './TransfersPopover'
+import { computeTransfersPos, TransfersPopoverContent, XFER_POP_WIDTH } from './TransfersPopover'
 
 /**
  * 2026-12-01 所有者反馈「2 个弹窗显示位置有点怪，没有整体排列」：
@@ -33,7 +33,7 @@ export function computeXferPosBesideFiles(
   vw: number,
   vh: number
 ): { left: number; top: number; maxHeight: number } {
-  const w = Math.min(360, vw - 16)
+  const w = Math.min(XFER_POP_WIDTH, vw - 16)
   if (filesRect === null || filesRect.right - filesRect.left <= 0) {
     return computeTransfersPos(null, vw, vh)
   }
@@ -158,6 +158,8 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   )
   const xferPopRef = useRef<HTMLDivElement>(null)
   const filesPopRef = useRef<HTMLDivElement>(null)
+  const filesBtnRef = useRef<HTMLButtonElement>(null)
+  const xferDetailsBtnRef = useRef<HTMLButtonElement>(null)
   const taskCid = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
   // 2026-12-03：任务活动态（onTaskActivity → store.activityMap）。打包常由代理在任务里
   // 完成，busy→idle 迁移即产物落盘时机——浮窗开着时据此自动重拉交付物。
@@ -227,7 +229,23 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
 
   useEffect(() => {
     if (!filesOpen) return
-    return pushEscape(() => setFilesOpen(false))
+    const offEsc = pushEscape(() => setFilesOpen(false))
+    const onDown = (ev: MouseEvent): void => {
+      const target = ev.target as Node
+      if (
+        filesPopRef.current?.contains(target) === true ||
+        filesBtnRef.current?.contains(target) === true ||
+        xferPopRef.current?.contains(target) === true
+      ) {
+        return
+      }
+      setFilesOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => {
+      offEsc()
+      document.removeEventListener('mousedown', onDown)
+    }
   }, [filesOpen])
 
   // 2026-12-01 所有者反馈：点击下载后浮层内直接显示该连接的传输进度与结果
@@ -244,7 +262,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
     }
   }, [filesOpen])
 
-  // 完整传输弹窗：与「文件」浮窗整体排列（侧边+顶部对齐）；点击外部/Esc 收起
+  // 完整传输弹窗：与「文件」浮窗整体排列（侧边+顶部对齐）；Esc 走共享栈、点击外部收起
   useEffect(() => {
     if (!xferPopOpen) return
     const align = (): void => {
@@ -258,19 +276,20 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
       )
     }
     align()
+    const offEsc = pushEscape(() => setXferPopOpen(false))
     const onDown = (ev: MouseEvent): void => {
-      if (xferPopRef.current?.contains(ev.target as Node) !== true) setXferPopOpen(false)
-    }
-    const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Escape') setXferPopOpen(false)
+      const target = ev.target as Node
+      if (xferPopRef.current?.contains(target) === true || xferDetailsBtnRef.current?.contains(target) === true) {
+        return
+      }
+      setXferPopOpen(false)
     }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     window.addEventListener('resize', align)
     window.addEventListener('scroll', align, true)
     return () => {
+      offEsc()
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', align)
       window.removeEventListener('scroll', align, true)
     }
@@ -289,6 +308,18 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const baseOf = (p: string): string => {
     const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
     return i >= 0 ? p.slice(i + 1) : p
+  }
+  const relDirOf = (fullPath: string): string => {
+    const normFull = fullPath.replace(/\\/g, '/')
+    const normCwd = task.cwd.replace(/\\/g, '/').replace(/\/+$/, '')
+    const dir = dirOf(normFull)
+    if (dir === normFull) return ''
+    if (normCwd !== '' && dir.startsWith(normCwd)) {
+      const sub = dir.slice(normCwd.length).replace(/^\/+/, '')
+      return sub !== '' ? `${sub}/` : ''
+    }
+    const baseDir = baseOf(dir)
+    return baseDir !== '' ? `${baseDir}/` : ''
   }
   const openLocal = (target: string): void => {
     void window.cwb.openLocalPath(target)
@@ -332,13 +363,21 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
       .catch(() => failRow(tr('files.xferError')))
   }
   /** 交付/会话写入共用行（本机开文件/开目录；远程定位/下载/复制路径） */
-  const fileRow = (path: string, label: string | undefined, testId: string): React.JSX.Element => (
-    <div key={path} className="term-files-row" data-testid={testId}>
-      {/* 2026-12-01 所有者指令：首列仅显文件名（不看长路径），悬停 title 显完整路径 */}
-      <span className="term-files-path mono" title={path}>
-        {label !== undefined ? `${label} · ${baseOf(path)}` : baseOf(path)}
-      </span>
-      <span className="term-files-acts">
+  const fileRow = (path: string, label: string | undefined, testId: string): React.JSX.Element => {
+    const relDir = relDirOf(path)
+    return (
+      <div key={path} className="term-files-row" data-testid={testId}>
+        <span className="term-files-file">
+          <span className="term-files-path mono" title={path}>
+            {label !== undefined ? `${label} · ${baseOf(path)}` : baseOf(path)}
+          </span>
+          {relDir !== '' && (
+            <span className="term-files-dir mono" title={path}>
+              {relDir}
+            </span>
+          )}
+        </span>
+        <span className="term-files-acts">
         {files?.remote === true ? (
           <>
             <button type="button" className="btn small" onClick={() => locateRemote(path)}>
@@ -370,7 +409,8 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
         )}
       </span>
     </div>
-  )
+    )
+  }
   // 2026-12-02 所有者指令：浮窗只展示输出类交付物（设计文档/打包文件）；源码与辅助脚本不展示。
   // 两条数据源（清单 manifest + 会话写入兜底）同口径过滤，本机/远程一致。
   const deliverableFiles = (files?.files ?? []).filter((f) => isDeliverableFile(f.path))
@@ -452,6 +492,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
       <span style={{ position: 'relative', display: 'inline-flex' }}>
         <button
           type="button"
+          ref={filesBtnRef}
           className="ctx-btn"
           data-testid="files-btn"
           aria-haspopup="dialog"
@@ -469,47 +510,59 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
             {/* 2026-12-01 所有者指令：标题栏右侧「清空记录」——清掉已结束的传输记录（进行中保留） */}
             <div className="term-files-headbar">
               <span className="term-files-head">{tr('term.filesTitle')}</span>
-              <button
-                type="button"
-                className="btn small"
-                data-testid="refresh-files"
-                onClick={() => void reloadFiles()}
-              >
-                {tr('term.filesRefresh')}
-              </button>
-              {/* 2026-12-02：「清空记录」后若又有新文件，空态不再出现，撤销入口会消失——常驻标题栏 */}
-              {cleared.at > 0 && (
+              <div className="term-files-headacts">
                 <button
                   type="button"
                   className="btn small"
-                  data-testid="undo-clear-files-header"
+                  data-testid="refresh-files"
+                  onClick={() => void reloadFiles()}
+                >
+                  {tr('term.filesRefresh')}
+                </button>
+                {/* 2026-12-02：「清空记录」后若又有新文件，空态不再出现，撤销入口会消失——常驻标题栏 */}
+                {cleared.at > 0 && (
+                  <button
+                    type="button"
+                    className="btn small"
+                    data-testid="undo-clear-files-header"
+                    onClick={() => {
+                      resetClearedFiles(task.id)
+                      void reloadFiles()
+                    }}
+                  >
+                    {tr('term.filesUndoClear')}
+                  </button>
+                )}
+                {/* 2026-12-01 所有者反馈「依然没有清空记录的按钮」：按钮常显，不再依赖当前是否有记录 */}
+                <button
+                  type="button"
+                  className="btn small"
+                  data-testid="clear-records"
                   onClick={() => {
-                    resetClearedFiles(task.id)
-                    void reloadFiles()
+                    // 清空浮层全部记录：交付清单 + 会话写入 + 已结束的传输记录（进行中/排队保留）
+                    writeClearedFiles(task.id, { at: Date.now() })
+                    setFiles((prev) =>
+                      prev === null ? null : { ...prev, files: [], sessionWrites: [] }
+                    )
+                    setXfer((prev) =>
+                      prev.filter((i) => i.status === 'active' || i.status === 'queued')
+                    )
+                    void window.cwb.clearFinishedTransfers()
                   }}
                 >
-                  {tr('term.filesUndoClear')}
+                  {tr('term.clearRecords')}
                 </button>
-              )}
-              {/* 2026-12-01 所有者反馈「依然没有清空记录的按钮」：按钮常显，不再依赖当前是否有记录 */}
-              <button
-                type="button"
-                className="btn small"
-                data-testid="clear-records"
-                onClick={() => {
-                  // 清空浮层全部记录：交付清单 + 会话写入 + 已结束的传输记录（进行中/排队保留）
-                  writeClearedFiles(task.id, { at: Date.now() })
-                  setFiles((prev) =>
-                    prev === null ? null : { ...prev, files: [], sessionWrites: [] }
-                  )
-                  setXfer((prev) =>
-                    prev.filter((i) => i.status === 'active' || i.status === 'queued')
-                  )
-                  void window.cwb.clearFinishedTransfers()
-                }}
-              >
-                {tr('term.clearRecords')}
-              </button>
+                <button
+                  type="button"
+                  className="btn small xfer-icon-btn"
+                  data-testid="close-files-pop"
+                  aria-label={tr('common.close')}
+                  title={tr('common.close')}
+                  onClick={() => setFilesOpen(false)}
+                >
+                  <Icon name="x" size={12} />
+                </button>
+              </div>
             </div>
             {files === null && <span className="term-files-empty">…</span>}
             {files !== null && visibleFiles.length === 0 && swRows.length === 0 && (
@@ -549,12 +602,23 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                 {swRows.map((p) => fileRow(p, undefined, 'session-write-row'))}
               </>
             )}
-            {/* 2026-12-01 所有者指令：下载/上传进度与结果直接显示在文件浮窗下方 */}
+            {/* 2026-12-01 所有者指令：下载/上传进度与结果直接显示在文件浮窗下方，附带完整队列开关 */}
             {xfer.length > 0 && (
-              <>
-                <span className="term-files-head" data-testid="xfer-head">
-                  {tr('files.xferBtn')}
-                </span>
+              <div className="term-files-xfer">
+                <div className="term-files-subhead" data-testid="xfer-head">
+                  <span className="term-files-head">{tr('files.xferBtn')}</span>
+                  {files?.remote === true && (
+                    <button
+                      type="button"
+                      ref={xferDetailsBtnRef}
+                      className="btn small"
+                      data-testid="btn-open-xfer-details"
+                      onClick={() => setXferPopOpen((v) => !v)}
+                    >
+                      {tr('files.xferDetails')}
+                    </button>
+                  )}
+                </div>
                 {[...xfer]
                   .sort((a, b) => {
                     const rank = (x: TransferItem): number =>
@@ -566,13 +630,14 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                     const p = i.totalBytes > 0 ? Math.round((i.transferredBytes / i.totalBytes) * 100) : 0
                     return (
                       <div key={i.id} className="term-files-row" data-testid="xfer-row">
-                        <span className="term-files-path mono" title={i.name}>
-                          {i.direction === 'upload' ? '⬆' : '⬇'} {i.name}
+                        <span className="term-files-path mono term-files-xfer-name" title={i.name}>
+                          <Icon name={i.direction === 'upload' ? 'upload' : 'download'} size={12} />
+                          <span>{i.name}</span>
                         </span>
                         <span className="term-files-acts">
                           {i.status === 'active' || i.status === 'queued' ? (
                             <>
-                              <span className="occ" aria-hidden="true">
+                              <span className="prog term-files-prog" aria-hidden="true">
                                 <i style={{ width: `${p}%` }} />
                               </span>
                               <span className="xfer-st">
@@ -580,7 +645,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                               </span>
                             </>
                           ) : (
-                            <span className="xfer-st" data-status={i.status}>
+                            <span className="xfer-st-pill" data-status={i.status}>
                               {i.status === 'done'
                                 ? tr('files.xferDone')
                                 : i.status === 'canceled'
@@ -592,7 +657,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
                       </div>
                     )
                   })}
-              </>
+              </div>
             )}
             {files?.remote !== true && (
               <div className="term-files-foot">

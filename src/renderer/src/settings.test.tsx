@@ -359,18 +359,20 @@ describe('模型服务（v1.4 providers）', () => {
       expect(api.setDefaultProvider).toHaveBeenCalledWith('p-gw', undefined) // v1.7.0 cid
     )
 
-    // 删除：confirm 取消 → 不调；确认 → 调
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    // 删除：ConfirmDialog 取消 → 不调；确认 → 调
     fireEvent.click(
       within(s.getByText('GLM').closest('li') as HTMLElement).getByRole('button', { name: '移除' })
     )
+    const cancelDlg = screen.getByRole('alertdialog')
+    fireEvent.click(within(cancelDlg).getByRole('button', { name: '取消' }))
     expect(api.removeProvider).not.toHaveBeenCalled()
-    confirmSpy.mockReturnValue(true)
+
     fireEvent.click(
       within(s.getByText('GLM').closest('li') as HTMLElement).getByRole('button', { name: '移除' })
     )
+    const confirmDlg = screen.getByRole('alertdialog')
+    fireEvent.click(within(confirmDlg).getByRole('button', { name: '移除' }))
     await waitFor(() => expect(api.removeProvider).toHaveBeenCalledWith('p-glm', undefined))
-    confirmSpy.mockRestore()
 
     // 保存失败（main 校验拒绝）→ inline-error
     vi.mocked(api.saveProvider).mockRejectedValue(new Error('API 端点必须是 http(s) URL'))
@@ -651,23 +653,24 @@ describe('claude CLI（迁自 About）', () => {
     expect(await s.findByText('未安装 claude CLI')).toBeDefined()
     expect(s.queryByRole('button', { name: '检查更新' })).toBeNull() // 未装不查更新
 
-    const confirmSpy = vi.spyOn(window, 'confirm')
-    confirmSpy.mockReturnValue(true)
     fireEvent.click(s.getByRole('radio', { name: /npm 安装/ }))
     fireEvent.click(s.getByRole('button', { name: '下载安装' }))
-    await waitFor(() =>
-        expect(api.installClaudeCli).toHaveBeenCalledWith('npm', undefined) // v1.7.0 cid
-      )
+    const npmDlg = screen.getByRole('alertdialog')
     // spec R5：确认框完整展示命令
-    expect(confirmSpy.mock.calls[0][0]).toContain('npm install -g @anthropic-ai/claude-code')
+    expect(npmDlg.textContent).toContain('npm install -g @anthropic-ai/claude-code')
+    fireEvent.click(within(npmDlg).getByRole('button', { name: '下载安装' }))
+    await waitFor(() =>
+      expect(api.installClaudeCli).toHaveBeenCalledWith('npm', undefined) // v1.7.0 cid
+    )
 
     // 原生安装器（默认）：确认展示 irm 模板
-    confirmSpy.mockClear()
     vi.mocked(api.installClaudeCli).mockClear()
     fireEvent.click(s.getByRole('radio', { name: /原生安装器/ }))
     fireEvent.click(s.getByRole('button', { name: '下载安装' }))
+    const nativeDlg = screen.getByRole('alertdialog')
+    expect(nativeDlg.textContent).toContain('irm https://claude.ai/install.ps1')
+    fireEvent.click(within(nativeDlg).getByRole('button', { name: '下载安装' }))
     await waitFor(() => expect(api.installClaudeCli).toHaveBeenCalledWith('native', undefined))
-    expect(confirmSpy.mock.calls[0][0]).toContain('irm https://claude.ai/install.ps1')
   })
 
   it('二次确认取消 → installClaudeCli 不被调用', async () => {
@@ -676,8 +679,9 @@ describe('claude CLI（迁自 About）', () => {
     const s = await openSettings()
     gotoSection(s, 'claude CLI')
     await s.findByText('未安装 claude CLI')
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(s.getByRole('button', { name: '下载安装' }))
+    const dlg = screen.getByRole('alertdialog')
+    fireEvent.click(within(dlg).getByRole('button', { name: '取消' }))
     await new Promise((r) => setTimeout(r, 0))
     expect(api.installClaudeCli).not.toHaveBeenCalled()
   })
@@ -715,11 +719,10 @@ describe('应用更新（「关于」分类内）', () => {
       for (const cb of api.appUpdateProgressCallbacks) cb({ phase: 'ready' })
     })
     const installBtn = await s.findByRole('button', { name: '立即升级' })
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(installBtn)
-    expect(confirmSpy).toHaveBeenCalled()
+    const upgradeDlg = screen.getByRole('alertdialog')
+    fireEvent.click(within(upgradeDlg).getByRole('button', { name: '取消' }))
     expect(api.installAppUpdate).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
   })
 
   it('已是最新：显示当前版本说明；侧栏版本按钮出现角标仅在有新版时', async () => {
@@ -1215,5 +1218,138 @@ describe('通用页卡片布局', () => {
     })
     expect(document.querySelectorAll('.settings-card .form-row-check .settings-check').length).toBe(3)
     expect(screen.getByRole('button', { name: '浏览' })).toBeDefined()
+  })
+})
+
+describe('v2.5.0 设置中心审查回归（结构修复 / 无障碍 / 交互细节 / 3 Agent CLI）', () => {
+  const resetScope = (): void => {
+    act(() => {
+      useAppStore.setState({
+        settingsScope: 'local',
+        connections: [],
+        connectionStates: {},
+        uiSettings: {}
+      })
+    })
+  }
+  beforeEach(resetScope)
+  afterEach(resetScope)
+
+  it('文件传输仅在本机「通用」页渲染，切到其他分类或远程作用域不泄露', async () => {
+    const dev = makeConnection({ id: 'c1', name: 'VM-Dev' })
+    installCwbMock({ projects: [project], tasks: [taskA], connections: [dev] })
+    useAppStore.setState({ connections: [dev] })
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('li[data-task-id="t-s1"]')).toBeDefined())
+    const s = await openSettings()
+
+    expect(s.getByLabelText('下载目录')).toBeDefined()
+    gotoSection(s, '模型服务')
+    expect(s.queryByLabelText('下载目录')).toBeNull()
+    gotoSection(s, '代理')
+    expect(s.queryByLabelText('下载目录')).toBeNull()
+
+    fireEvent.click(s.getByTestId('scope-tab-c1'))
+    expect(s.queryByLabelText('下载目录')).toBeNull()
+  })
+
+  it('作用域条支持 ArrowRight/ArrowLeft/Home/End 键盘导航', async () => {
+    const c1 = makeConnection({ id: 'c1', name: 'VM-1' })
+    const c2 = makeConnection({ id: 'c2', name: 'VM-2' })
+    installCwbMock({ projects: [project], tasks: [taskA], connections: [c1, c2] })
+    useAppStore.setState({ connections: [c1, c2] })
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('li[data-task-id="t-s1"]')).toBeDefined())
+    const s = await openSettings()
+
+    const tablist = s.getByRole('tablist', { name: '配置作用域' })
+    fireEvent.keyDown(tablist, { key: 'ArrowRight' })
+    expect(useAppStore.getState().settingsScope).toBe('c1')
+    fireEvent.keyDown(tablist, { key: 'End' })
+    expect(useAppStore.getState().settingsScope).toBe('c2')
+    fireEvent.keyDown(tablist, { key: 'Home' })
+    expect(useAppStore.getState().settingsScope).toBe('local')
+  })
+
+  it('RemoteProxyPanel 跟随顶部作用域 cid 切换，不滞留首个连接', async () => {
+    const c1 = makeConnection({ id: 'c1', name: 'VM-1' })
+    const c2 = makeConnection({ id: 'c2', name: 'VM-2' })
+    const api = installCwbMock({ projects: [project], tasks: [taskA], connections: [c1, c2] })
+    useAppStore.setState({
+      connections: [c1, c2],
+      connectionStates: { c1: { state: 'connected' }, c2: { state: 'connected' } }
+    })
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('li[data-task-id="t-s1"]')).toBeDefined())
+    const s = await openSettings()
+
+    fireEvent.click(s.getByTestId('scope-tab-c2'))
+    gotoSection(s, '代理')
+    const panel = await s.findByTestId('remote-proxy-panel')
+    await waitFor(() => expect(api.getRemoteProxyStatus).toHaveBeenCalledWith('c2'))
+    expect((within(panel).getByLabelText('远程连接') as HTMLSelectElement).value).toBe('c2')
+  })
+
+  it('密钥显隐切换 + 复制到弹出菜单 Esc 只关菜单不关设置窗 + 字号 stepper', async () => {
+    const c1 = makeConnection({ id: 'c1', name: 'VM-1' })
+    const api = installCwbMock({ projects: [project], tasks: [taskA], connections: [c1] })
+    useAppStore.setState({ connections: [c1] })
+    vi.mocked(api.listProviders).mockResolvedValue({
+      providers: [
+        {
+          id: 'p1',
+          name: 'TestP',
+          format: 'anthropic',
+          baseUrl: 'https://api.example.com',
+          apiKey: 'sk-secret',
+          models: ['m1']
+        }
+      ]
+    })
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('li[data-task-id="t-s1"]')).toBeDefined())
+    const s = await openSettings()
+
+    // 字号 stepper 按钮
+    fireEvent.click(s.getByRole('button', { name: '增大字号' }))
+    expect((s.getByLabelText('终端字号') as HTMLInputElement).value).toBe('16')
+    fireEvent.click(s.getByRole('button', { name: '减小字号' }))
+    expect((s.getByLabelText('终端字号') as HTMLInputElement).value).toBe('15')
+
+    gotoSection(s, '模型服务')
+    await s.findByText('TestP')
+
+    // 复制到菜单 Esc 只关闭菜单
+    fireEvent.click(s.getByRole('button', { name: '复制到 ▾' }))
+    expect(s.getByRole('menu')).toBeDefined()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(s.queryByRole('menu')).toBeNull()
+    expect(screen.getByRole('dialog', { name: '设置' })).toBeDefined()
+
+    // 编辑表单密钥显隐
+    fireEvent.click(s.getByRole('button', { name: '编辑' }))
+    const keyInput = s.getByLabelText('API Key') as HTMLInputElement
+    expect(keyInput.type).toBe('password')
+    fireEvent.click(s.getByRole('button', { name: '显示密钥' }))
+    expect(keyInput.type).toBe('text')
+    fireEvent.click(s.getByRole('button', { name: '隐藏密钥' }))
+    expect(keyInput.type).toBe('password')
+  })
+
+  it('左栏 Agent 摘要同步显示 3 个 agent CLI（Claude Code / CodeBuddy / Antigravity）', async () => {
+    await renderApp()
+    const s = await openSettings()
+    const navBtn = s.getByRole('button', { name: 'Agent CLI' })
+    expect(navBtn.textContent).toContain('Claude Code')
+
+    act(() => {
+      useAppStore.setState({ uiSettings: { defaultAgentId: 'codebuddy' } })
+    })
+    expect(navBtn.textContent).toContain('CodeBuddy')
+
+    act(() => {
+      useAppStore.setState({ uiSettings: { defaultAgentId: 'agy' } })
+    })
+    expect(navBtn.textContent).toContain('Antigravity')
   })
 })

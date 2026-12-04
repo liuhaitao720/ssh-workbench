@@ -296,6 +296,7 @@ describe('applyTaskAttention：hook 级事件落库', () => {
     expect(s.activeTaskId).toBe('b1')
     expect(selectTabSequence(s).some((item) => item.kind === 'task' && item.taskId === 'b1')).toBe(true)
     expect(selectForegroundTask(s)).toBe('b1')
+    expect(selectForegroundTask({ ...s, activeTermLocalId: 'tl-1' })).toBeNull()
   })
 
   it('任务删除后清理：removeConnectionFlow 级联删该连接下任务的 attention 与 recentTaskIds', async () => {

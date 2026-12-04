@@ -3,6 +3,7 @@
  * P0 只注册 claude（行为等价），P1 在此注册 codebuddy，未来 agent 同法接入。
  */
 import type { AgentAdapter, AgentId } from '../../shared/types'
+import { agyAdapter } from './agy'
 import { claudeAdapter } from './claude'
 import { codebuddyAdapter } from './codebuddy'
 
@@ -10,7 +11,8 @@ export const DEFAULT_AGENT_ID = 'claude'
 
 const adapters = new Map<AgentId, AgentAdapter>([
   [claudeAdapter.id, claudeAdapter],
-  [codebuddyAdapter.id, codebuddyAdapter]
+  [codebuddyAdapter.id, codebuddyAdapter],
+  [agyAdapter.id, agyAdapter]
 ])
 
 /** 注册/覆盖适配器（P1 codebuddy 接入点） */

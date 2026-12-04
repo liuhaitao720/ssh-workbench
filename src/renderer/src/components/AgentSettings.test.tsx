@@ -1,6 +1,6 @@
 // P3 设置中心 Agent CLI 分类：默认 agent / 登录说明 / 原生模型面板入口
 import './../test-setup'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installCwbMock, makeConnection, makeTask } from '../test-helpers'
 import { useAppStore } from '../store'
@@ -24,7 +24,7 @@ describe('P3 Agent CLI 设置', () => {
     const api = installCwbMock({ projects: [], tasks: [] })
     render(<AgentSettings isLocalScope onOpenSection={() => {}} />)
     const radios = screen.getAllByRole('radio')
-    expect(radios).toHaveLength(2)
+    expect(radios).toHaveLength(3)
     expect((radios[0] as HTMLInputElement).checked).toBe(true)
     fireEvent.click(screen.getByText('CodeBuddy Code'))
     await act(async () => {
@@ -32,6 +32,13 @@ describe('P3 Agent CLI 设置', () => {
     })
     expect(api.setAppSettings).toHaveBeenCalledWith({ defaultAgentId: 'codebuddy' })
     expect(useAppStore.getState().uiSettings.defaultAgentId).toBe('codebuddy')
+
+    fireEvent.click(screen.getByText('Antigravity CLI (agy)'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(api.setAppSettings).toHaveBeenCalledWith({ defaultAgentId: 'agy' })
+    expect(useAppStore.getState().uiSettings.defaultAgentId).toBe('agy')
   })
 
   it('本机/远程登录说明区分；远程提供打开终端入口（有连接时）', () => {
@@ -206,16 +213,62 @@ describe('CodeBuddy 账号切换', () => {
 
   it('「退出登录」需确认；确认后执行 /logout', async () => {
     const api = installCwbMock({ projects: [], tasks: [] })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     render(<AgentSettings isLocalScope onOpenSection={() => {}} />)
     fireEvent.click(screen.getByRole('tab', { name: 'CodeBuddy' }))
     fireEvent.click(screen.getByRole('checkbox', { name: '已关闭所有 CodeBuddy 任务窗口' }))
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }))
+    const dlg = screen.getByRole('alertdialog')
+    fireEvent.click(within(dlg).getByRole('button', { name: '退出登录' }))
     await act(async () => {
       await Promise.resolve()
     })
-    expect(confirm).toHaveBeenCalled()
     expect(api.codebuddyAccountCommand).toHaveBeenCalledWith('/logout')
-    confirm.mockRestore()
+  })
+
+  it('agy 未安装（--version 非 0 退出）时提示未检测到，不再继续探测 usage', async () => {
+    const api = installCwbMock({ projects: [], tasks: [] })
+    vi.mocked(api.runCliCommand).mockResolvedValue({ commandId: 'cmd-agy-ver' })
+    render(<AgentSettings isLocalScope onOpenSection={() => {}} />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-agy-ver', data: "'agy' is not recognized\n" })
+        cb({ commandId: 'cmd-agy-ver', type: 'exit', exitCode: 1 })
+      }
+    })
+    expect(screen.getByText(/未检测到 agy CLI/)).toBeDefined()
+    expect(api.runCliCommand).toHaveBeenCalledTimes(1)
+  })
+
+  it('agy 已安装且需登录时显示版本号与登录提示，切换到 Antigravity 标签展示安装说明', async () => {
+    const api = installCwbMock({ projects: [], tasks: [] })
+    vi.mocked(api.runCliCommand)
+      .mockResolvedValueOnce({ commandId: 'cmd-agy-v' })
+      .mockResolvedValueOnce({ commandId: 'cmd-agy-u' })
+    render(<AgentSettings isLocalScope onOpenSection={() => {}} />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-agy-v', data: 'agy 0.9.1\n' })
+        cb({ commandId: 'cmd-agy-v', type: 'exit', exitCode: 0 })
+      }
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-agy-u', data: 'Please sign in first\n' })
+        cb({ commandId: 'cmd-agy-u', type: 'exit', exitCode: 0 })
+      }
+    })
+    expect(screen.getByText(/版本 agy 0\.9\.1 · 需要登录/)).toBeDefined()
+    fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }))
+    expect(screen.getByText('Antigravity CLI（agy）')).toBeDefined()
+    expect(screen.getByText('agy models')).toBeDefined()
   })
 })
