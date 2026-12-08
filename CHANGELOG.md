@@ -2,6 +2,16 @@
 
 SSH Workbench 版本更新说明（新版本在前；应用内「设置 → 应用更新」读取本文件展示）。v1.5.0 前产品名为 Claude Workbench。
 
+## 2.6.1
+
+> 预置 Agent 档案、Antigravity（`agy`）用量治理、浅色主题与 Windows 渲染修复、终端右键防重贴。
+
+- **预置 Agent 档案（设置 → 预置 Agent）**：新增 `PresetAgentsSection` 与本机/远程预置档案存储（`presets-store` / `remote-presets`），支持维护 CLI 引擎、权限模式、默认模型、上下文窗口与模型清单；Claude 档案支持只读跟随 `cc-switch`（`~/.claude/settings.json`）或自定义网关；新建任务可直接点选预置档案卡片并调整模型与权限模式
+- **Antigravity CLI（`agy`）用量统计与离线压缩**：实现 `agy` `history.jsonl` 会话定位与 `transcript.jsonl` `PLANNER_RESPONSE` 用量解析（本机与远程均接入 Token 治理与上下文占用展示，默认 1M 窗口），离线状态下支持触发 `agy conversations compact -y` 原生压缩
+- **终端右键防重贴修复**：新增 `guardRightClickMouseReporting`，在宿主捕获阶段拦截开启鼠标上报的 TUI（如 Claude Code）的右键按放序列，避免 TUI 自身与工作台 `onContextMenu` 同时粘贴导致连续粘贴两份（同时限制 `caretSequenceForClick` 仅响应左键）
+- **Windows 文字错乱与浅色主题同步**：Windows 默认启用 `disable-gpu-compositing` 软件合成（保留 WebGL 终端渲染，支持 `CWB_GPU_FIX=full|0` 切换排查）；`nativeTheme.themeSource` 跟随 `uiTheme` 实时切换原生标题栏与输入法候选框深浅外观，浅色终端重调 ANSI 调色板并修正对比度
+- **使用帮助更新**：同步预置 Agent、新设置导航路径、`agy` 用量治理、GPU 修复排查与终端右键防重贴操作速查
+
 ## 2.5.0
 
 > Antigravity CLI（`agy`）接入与设置中心结构/无障碍/模块化重构。
