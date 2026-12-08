@@ -1114,6 +1114,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set({ theme: t, effectiveTheme: eff })
     persistTheme(t)
     applyDomTheme(eff)
+    // v2.6.1 同步到 main（AppSettings.language 先例）：原生标题栏/输入法候选框按
+    // nativeTheme 上报的深色模式上色，仅换 renderer CSS 系统感知不到
+    void window.cwb.setAppSettings({ uiTheme: t })
   },
 
   setTermFollowsTheme: (on) => {

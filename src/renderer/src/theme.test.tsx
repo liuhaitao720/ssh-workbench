@@ -9,7 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { App } from './App'
 import { terminalCache } from './components/TerminalPanel'
 import { useAppStore } from './store'
-import { loadTermFollowsTheme, loadTheme, resolveTheme, terminalThemeFor } from './theme'
+import { loadTermFollowsTheme, loadTheme, minimumContrastFor, resolveTheme, terminalThemeFor } from './theme'
 import { installCwbMock, makeProject, makeTask } from './test-helpers'
 
 // 样式表原始文本（A3 CSS 契约断言用）：vitest 对 css 导入一律 no-op（?raw 也被
@@ -94,36 +94,48 @@ describe('theme.ts 纯函数（对齐 font-size.ts 先例的持久化语义）',
     }
   })
 
-  it('terminalThemeFor：dark 保持既有观感（含 cursor）；light 白底深字；返回副本防串色', () => {
+  it('terminalThemeFor：dark 保持既有观感（含 cursor）；light v2.6.1 GitHub Light 全 16 色 + 半透明选区；返回副本防串色', () => {
     const dark = terminalThemeFor('dark')
     expect(dark.background).toBe('#14151a')
     expect(dark.foreground).toBe('#d7d7db')
     expect(dark.cursor).toBe('#d7d7db')
     const light = terminalThemeFor('light')
     expect(light.background).toBe('#ffffff')
-    expect(light.foreground).toBe('#33363d')
-    expect(light.cursor).toBe('#33363d')
+    expect(light.foreground).toBe('#1f2328')
+    expect(light.cursor).toBe('#1f2328')
+    // v2.6.1：ANSI 16 色为白底设计（此前只设 5 基础色，其余回落 xterm 深底调色板）
+    expect(light.black).toBe('#24292e')
+    expect(light.green).toBe('#116329')
+    expect(light.brightYellow).toBe('#bf8700')
+    expect(light.brightBlack).toBe('#8c959f')
+    expect(light.brightWhite).toBe('#6e7781')
     // v1.1.1：选择高亮反转块（用户指定）——深色白底黑字/浅色黑底白字，取消选择恢复
     expect(dark.selectionBackground).toBe('#ffffff')
     expect(dark.selectionForeground).toBe('#000000')
-    expect(light.selectionBackground).toBe('#1f1f1f')
-    expect(light.selectionForeground).toBe('#ffffff')
+    // v2.6.1：浅色选区改半透明蓝且不设 selectionForeground（透出原字色——反转块吞 ANSI 字色）
+    expect(light.selectionBackground).toMatch(/^rgba\(9, 105, 218/)
+    expect(light.selectionForeground).toBeUndefined()
     expect(dark.selectionInactiveBackground).toMatch(/^#/)
-    expect(light.selectionInactiveBackground).toMatch(/^#/)
+    expect(light.selectionInactiveBackground).toMatch(/^rgba\(/)
     dark.background = '#mutated'
     expect(terminalThemeFor('dark').background).toBe('#14151a') // 副本——共享对象被改不串色
   })
 
-  it('termFollowsTheme 持久化：默认关（非 "1" 皆关）；写入 "1"/"0" 对应开关', () => {
-    expect(loadTermFollowsTheme()).toBe(false)
-    window.localStorage.setItem('cwb-term-theme-follow', '1')
+  it('minimumContrastFor：浅色 3（保障可读且不把 agy 等 \\x1b[90m 占位灰拉深发黑）；深色 1（xterm 缺省观感不变）', () => {
+    expect(minimumContrastFor('light')).toBe(3)
+    expect(minimumContrastFor('dark')).toBe(1)
+  })
+
+  it('termFollowsTheme 持久化：v2.6 默认跟随（键缺失=true）；显式 "0"=关、"1"=开（老偏好不丢）', () => {
     expect(loadTermFollowsTheme()).toBe(true)
     window.localStorage.setItem('cwb-term-theme-follow', '0')
     expect(loadTermFollowsTheme()).toBe(false)
+    window.localStorage.setItem('cwb-term-theme-follow', '1')
+    expect(loadTermFollowsTheme()).toBe(true)
   })
 })
 
-describe('终端主题与 UI 主题解耦（评审④-1：浅 UI 下终端默认仍深色）', () => {
+describe('终端主题与 UI 主题解耦（跟随开关：关=终端恒深、开=随 UI；用例显式控旗）', () => {
   it('既有终端实例：UI 切浅色终端保持深色；跟随开关切换即时换色（无需重开 tab）', async () => {
     await renderApp()
     act(() => {
@@ -163,7 +175,7 @@ describe('终端主题与 UI 主题解耦（评审④-1：浅 UI 下终端默认
     })
     await waitFor(() => expect(terminalCache.get('t-a')).toBeDefined())
     expect(terminalCache.get('t-a')!.options.theme?.background).toBe('#ffffff')
-    expect(terminalCache.get('t-a')!.options.theme?.cursor).toBe('#33363d')
+    expect(terminalCache.get('t-a')!.options.theme?.cursor).toBe('#1f2328') // v2.6.1 GitHub Light 光标色
   })
 })
 

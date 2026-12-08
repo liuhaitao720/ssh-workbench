@@ -25,6 +25,22 @@ describe('AppSettingsStore', () => {
     expect(store.get()).toEqual({ closeToTray: true, launchAtLogin: false, language: 'zh', autoUpdate: false })
   })
 
+  it('v2.6.1 uiTheme：合法三态写入读回（重启新实例同值）；非法值丢弃不落键；缺省不落键', () => {
+    const store = new AppSettingsStore(file)
+    // 缺省不落键
+    expect('uiTheme' in store.get()).toBe(false)
+    store.set({ uiTheme: 'light' })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ uiTheme: 'light' })
+    // 新实例（等价于重启）读回——main 启动据此设 nativeTheme.themeSource
+    expect(new AppSettingsStore(file).get().uiTheme).toBe('light')
+    // 非法值丢弃（窄集外不落键，消费点回 'dark'）
+    store.set({ uiTheme: 'purple' as AppSettings['uiTheme'] })
+    expect('uiTheme' in JSON.parse(readFileSync(file, 'utf8'))).toBe(false)
+    // JSON 直写合法值 → get 读回（'system' 透传）
+    writeFileSync(file, JSON.stringify({ uiTheme: 'system' }))
+    expect(new AppSettingsStore(file).get().uiTheme).toBe('system')
+  })
+
   it('patch 合并并落盘；再次 load 读回（含 language）', () => {
     const store = new AppSettingsStore(file)
     store.set({ language: 'en' })

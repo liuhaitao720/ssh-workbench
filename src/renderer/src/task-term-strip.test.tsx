@@ -1,4 +1,4 @@
-// 第 2 步 W4+ 任务终端上下文条（确认单 4.1–4.4；v2.11 简化：当前模型显示 + 「切换」按钮 + 探测模型直选）
+// 第 2 步 W4+ 任务终端上下文条（确认单 4.1–4.4；v2.6：模型切换移除后=「文件浮层 + 用量条」信息面）
 import './test-setup'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -41,16 +41,16 @@ function mountLocalTask(): ReturnType<typeof installCwbMock> {
 }
 
 describe('第 2 步 W4+ 任务终端上下文条（确认单 4.1–4.4；v2.11 简化）', () => {
-  it('上下文条：cwd + 当前使用的模型（初始「—」，快照回写后显实测模型）+ 占用百分比与 token 文字', async () => {
+  it('上下文条：cwd + 占用百分比与 token 文字（v2.6：模型切换已移除，无 current-model/model-btn）', async () => {
     mountLocalTask()
     const bar = await screen.findByTestId('task-ctxbar')
     expect(bar.textContent).toContain('D:\\proj-1')
-    expect(screen.getByTestId('current-model').textContent).toBe('—')
     expect(screen.getByTestId('usage-text').textContent).toBe('—')
+    expect(screen.queryByTestId('current-model')).toBeNull()
+    expect(screen.queryByTestId('model-btn')).toBeNull()
     act(() => {
       useAppStore.setState({ usageByTask: { t1: { tokens: 124_000, model: 'claude-sonnet' } } })
     })
-    expect(screen.getByTestId('current-model').textContent).toBe('claude-sonnet')
     expect(screen.getByTestId('usage-text').textContent).toContain('62%')
     expect(screen.getByTestId('usage-text').textContent).toContain('124k/200k')
   })
@@ -75,69 +75,6 @@ describe('第 2 步 W4+ 任务终端上下文条（确认单 4.1–4.4；v2.11 �
     expect(await screen.findByTestId('usage-text')).toBeDefined()
     expect(screen.getByTestId('usage-text').textContent).toContain('124k/1000k')
     expect(screen.getByTestId('usage-text').textContent).toContain('12%')
-  })
-
-  it('当前模型缺实测时回退任务固定模型', async () => {
-    installCwbMock({
-      projects: [pLocal],
-      tasks: [makeTask({ id: 't1', projectId: 'pl', name: '一', status: 'running', model: 'pinned-model' })]
-    })
-    render(<App />)
-    act(() => {
-      useAppStore.setState({ activeTaskId: 't1', openTaskIds: ['t1'] })
-    })
-    await screen.findByTestId('task-ctxbar')
-    expect(screen.getByTestId('current-model').textContent).toBe('pinned-model')
-  })
-
-  it('当前模型按钮+值在按钮后；4 档=provider 配置 slotModels；下拉手动切换按钮=「切换」（2026-12-01 指令）', async () => {
-    const api = mountLocalTask()
-    vi.mocked(api.modelsDetectGet).mockResolvedValue({
-      models: ['gateway-model-a', 'gateway-model-b'],
-      slots: { opus: 'cfg-opus-1', sonnet: 'cfg-sonnet-1' },
-      hasProvider: true,
-      providerName: '网关'
-    })
-    const btn = await screen.findByTestId('model-btn')
-    expect(btn.textContent).toContain('当前模型')
-    // 当前值显示在按钮之后
-    expect(btn.nextElementSibling?.getAttribute('data-testid')).toBe('current-model')
-    fireEvent.click(btn)
-    await waitFor(() => expect(api.modelsDetectGet).toHaveBeenCalled())
-    // 4 档=provider 配置值（未配的档不渲染）
-    await waitFor(() => expect(screen.getByTestId('model-slot-opus').textContent).toContain('cfg-opus-1'))
-    expect(screen.getByTestId('model-slot-sonnet').textContent).toContain('cfg-sonnet-1')
-    expect(screen.queryByTestId('model-slot-haiku')).toBeNull()
-    fireEvent.click(screen.getByRole('menuitem', { name: /Opus/ }))
-    expect(api.ptyWrite).toHaveBeenCalledWith('t1', '/model cfg-opus-1\r')
-    // 下拉手动切换：按钮名=「切换」
-    fireEvent.click(await screen.findByTestId('model-btn'))
-    const select = await screen.findByTestId('model-select')
-    fireEvent.change(select, { target: { value: 'gateway-model-b' } })
-    fireEvent.click(within(screen.getByTestId('model-detect')).getByRole('button', { name: '切换' }))
-    expect(api.ptyWrite).toHaveBeenCalledWith('t1', '/model gateway-model-b\r')
-  })
-
-  it('当前值匹配套装档位：显示「档位 · 模型名」', async () => {
-    const api = mountLocalTask()
-    // 轮询会回写 usage——让 usage 探针同值返回，防覆盖
-    vi.mocked(api.taskUsageGet).mockResolvedValue({ tokens: 10, model: 'cfg-sonnet-1' })
-    vi.mocked(api.modelsDetectGet).mockResolvedValue({
-      models: [],
-      slots: { sonnet: 'cfg-sonnet-1' },
-      hasProvider: true
-    })
-    act(() => {
-      useAppStore.setState({ usageByTask: { t1: { tokens: 10, model: 'cfg-sonnet-1' } } })
-    })
-    fireEvent.click(await screen.findByTestId('model-btn'))
-    await waitFor(() => expect(screen.getByTestId('current-model').textContent).toContain('cfg-sonnet-1'))
-  })
-
-  it('无探测结果且无档位：浮层给设置中心探测引导', async () => {
-    mountLocalTask()
-    fireEvent.click(await screen.findByTestId('model-btn'))
-    expect(await screen.findByText(/无探测结果/)).toBeDefined()
   })
 
   it('远程任务：占用显「—」且不轮询（4.2 随第 3 步发版）', async () => {
@@ -624,29 +561,6 @@ describe('交付清单浮层（2026-12-01 所有者指令：本机打开/目录�
 
     const fallback = computeXferPosBesideFiles(null, 1920, 1080)
     expect(fallback.top).toBeGreaterThan(500)
-  })
-
-  it('CodeBuddy 任务弹窗：原生模型面板 + 积分余额行，官网入口打开用量页（不注入 /status、不解析 PTY）', async () => {
-    const api = installCwbMock({
-      projects: [pLocal],
-      tasks: [makeTask({ id: 'cb1', projectId: 'pl', name: 'CB', agentId: 'codebuddy', status: 'running' })]
-    })
-    vi.mocked(api.modelsDetectGet).mockResolvedValue({ models: ['hy4flash'], slots: {}, hasProvider: false })
-    render(<App />)
-    act(() => {
-      useAppStore.setState({ activeTaskId: 'cb1', openTaskIds: ['cb1'] })
-    })
-    fireEvent.click(await screen.findByTestId('model-btn'))
-    expect(await screen.findByTestId('model-native-panel')).toBeDefined()
-    // CodeBuddy：费率与当前模型不再显示；按钮文案改动词「切换」
-    expect(screen.queryByTestId('model-rate-btn')).toBeNull()
-    expect(screen.queryByTestId('current-model')).toBeNull()
-    expect(screen.getByTestId('model-btn').textContent).toContain('切换')
-    expect(screen.getByTestId('model-btn').textContent).not.toContain('当前模型')
-    expect(screen.getByTestId('credit-value').textContent).toBe('—')
-    fireEvent.click(screen.getByTestId('credit-open-btn'))
-    expect(api.openExternal).toHaveBeenCalledWith('https://www.codebuddy.cn/home/')
-    expect(api.ptyWrite).not.toHaveBeenCalledWith('cb1', '/status\r')
   })
 
   it('CodeBuddy 任务文件浮窗：会话写入可见（交付清单为空时也有内容）', async () => {

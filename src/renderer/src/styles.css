@@ -1030,6 +1030,22 @@ button {
   box-shadow: inset 0 2px 0 var(--accent);
 }
 
+/* v2.6.1 浅色下活动 tab 对比增强（用户反馈：--bg-sel #dee2ea 与栏底 --bg-panel #ececef
+   亮度差过小，当前任务不显眼）：改白底——浅色终端内容区同为白底，活动页「融入内容区」
+   是编辑器惯例（VS Code light）；顶/底双 accent 线 + 任务名加粗（非颜色识别通道）。
+   深色保持既有 --bg-sel 观感不动；待答复红条/红字通道不受影响（--text-max、
+   --danger-text-strong、--accent 在白底对比 15.8/5.5/4.6，均过 AA）。 */
+[data-theme='light'] .tab.active {
+  background: #ffffff;
+  box-shadow:
+    inset 0 2px 0 var(--accent),
+    inset 0 -2px 0 var(--accent);
+}
+
+[data-theme='light'] .tab.task-tab.active .tab-task {
+  font-weight: 600;
+}
+
 .tab-name {
   max-width: 160px;
   overflow: hidden;
@@ -4448,3 +4464,102 @@ button {
 .handoff-body{display:flex;flex-direction:column;gap:4px;min-width:220px;flex:1}
 .handoff-body strong{font-size:12px;font-weight:600;color:var(--text-1)}
 .handoff-detail{font-size:11px;color:var(--text-2);line-height:1.5;overflow-wrap:anywhere}
+
+/* ── v2.6 预置 Agent 维护 + 新建任务弹窗改版（设计 multi-agent-orchestration-v1.html v4）── */
+.preset-subtabs{display:flex;gap:6px;border-bottom:1px solid var(--border-2);padding-bottom:8px}
+.preset-subtab{border:1px solid transparent;background:none;color:var(--text-3);padding:5px 12px;border-radius:6px;font-size:12.5px;cursor:pointer}
+.preset-subtab:hover{color:var(--text-1)}
+.preset-subtab.active{background:var(--bg-sel);border-color:var(--border-3);color:var(--text-max);font-weight:600}
+.preset-workspace{display:grid;grid-template-columns:250px minmax(0,1fr);gap:14px;align-items:start}
+.preset-rail{display:flex;flex-direction:column;gap:8px}
+.preset-card{border:1px solid var(--border-2);background:var(--bg-panel);border-radius:8px;padding:10px 12px;cursor:pointer;display:flex;flex-direction:column;gap:5px;text-align:left;font:inherit;color:inherit}
+.preset-card:hover{border-color:var(--accent)}
+.preset-card.active{border-color:var(--accent);background:var(--bg-sel)}
+.preset-card-name{font-size:12.5px;font-weight:600;color:var(--text-max);display:flex;align-items:center;gap:6px}
+.preset-card-meta{display:flex;gap:5px;flex-wrap:wrap;margin-top:2px}
+.preset-editor{display:flex;flex-direction:column;gap:12px}
+.preset-section{background:var(--bg-panel);border:1px solid var(--border-2);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.preset-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.preset-section-head h3{font-size:13px;font-weight:600;color:var(--text-max);margin:0}
+.preset-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+.preset-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.preset-grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.preset-field{display:flex;flex-direction:column;gap:5px}
+.preset-field>label{font-size:11.5px;color:var(--text-3);font-weight:500;display:flex;align-items:center;gap:6px}
+.cc-box{background:var(--bg-dialog);border:1px solid var(--border-3);border-radius:7px;padding:10px 12px;display:flex;flex-direction:column;gap:7px}
+.cc-box-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:600;font-size:12.5px;color:var(--text-max)}
+.kv-grid{display:grid;grid-template-columns:130px minmax(0,1fr);gap:5px 10px;font-size:12px;margin:0}
+.kv-grid dt{color:var(--text-3)}
+.kv-grid dd{color:var(--text-1);overflow-wrap:anywhere;margin:0}
+.pwd-wrap{position:relative;display:flex;align-items:center}
+.pwd-wrap input{padding-right:52px}
+.pwd-toggle{position:absolute;right:6px;border:1px solid var(--border-3);background:var(--bg-sel);color:var(--text-3);border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer}
+.model-table{width:100%;border-collapse:collapse;font-size:12px}
+.model-table th{text-align:left;padding:7px 8px;color:var(--text-3);border-bottom:1px solid var(--border-2);font-size:11px;background:var(--bg-dialog)}
+.model-table td{padding:7px 8px;border-bottom:1px solid var(--border-2);vertical-align:middle}
+.model-table tr.off{opacity:.46}
+.score-mini{display:inline-flex;align-items:center;gap:4px;font-family:ui-monospace,Consolas,monospace;font-size:11px}
+.bar-bg{width:36px;height:5px;border-radius:99px;background:var(--bg-input);overflow:hidden;display:inline-block}
+.bar-fg{height:100%;background:var(--accent);display:block}
+.bar-fg.hi{background:var(--ok-dot)}
+@media (max-width:1024px){.preset-workspace{grid-template-columns:1fr}}
+/* 新建任务弹窗（预置卡片 + 模型/权限直显） */
+.nt-presets{display:flex;flex-direction:column;gap:7px}
+.nt-agent-item{border:1px solid var(--border-3);background:var(--bg-panel);border-radius:8px;padding:9px 12px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;font:inherit;color:inherit}
+.nt-agent-item:hover{border-color:var(--accent)}
+.nt-agent-item.active{border-color:var(--accent);background:var(--bg-sel)}
+.nt-agent-name{font-weight:600;color:var(--text-max);display:flex;align-items:center;gap:6px}
+.nt-agent-meta{font-size:11px;color:var(--text-3);margin-top:2px}
+.nt-direct-bar{background:var(--bg-panel);border:1px solid var(--border-2);border-radius:8px;padding:11px 12px;display:flex;flex-direction:column;gap:10px}
+.nt-iso-seg{display:inline-flex;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;padding:2px;gap:2px}
+.nt-iso-seg .btn{border:0;background:none;color:var(--text-3)}
+.nt-iso-seg .btn.on{background:var(--bg-sel);color:var(--text-max);font-weight:600}
+/* v2.6 预置编辑器补全：字段排版 / 段选 / 徽章 / 工具行（配合 PresetAgentsSection） */
+.btn.mini{padding:3px 9px;font-size:11.5px;border-radius:5px}
+.btn.mini.on{border-color:var(--accent);color:var(--accent)}
+.preset-field>span{font-size:11.5px;color:var(--text-3);font-weight:500;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.preset-hint{font-style:normal;font-size:10.5px;color:var(--text-4);font-weight:400}
+.preset-field.wide{grid-column:1/-1}
+.preset-field.check{flex-direction:row;align-items:center;gap:7px}
+.preset-field.check>span{color:var(--text-2)}
+.preset-win-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.preset-win-row input{max-width:110px}
+.preset-src-seg{display:inline-flex;gap:2px;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;padding:2px;align-self:flex-start}
+.preset-src-seg button{border:0;background:none;color:var(--text-3);padding:4px 10px;border-radius:5px;font-size:12px;cursor:pointer;font:inherit}
+.preset-src-seg button.on{background:var(--bg-sel);color:var(--text-max);font-weight:600}
+.preset-badge{font-size:10px;padding:1px 6px;border-radius:99px;border:1px solid var(--border-3);color:var(--text-3);font-weight:500}
+.preset-badge.def{color:var(--accent);border-color:var(--accent)}
+.preset-dot{width:7px;height:7px;border-radius:99px;background:var(--text-4);display:inline-block;flex:none}
+.preset-dot[data-cli="claude"]{background:var(--accent)}
+.preset-dot[data-cli="codebuddy"]{background:var(--ok-dot)}
+.preset-dot[data-cli="agy"]{background:#e58e26}
+.preset-editor-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.preset-section-title{font-size:13px;font-weight:600;color:var(--text-max);margin:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.preset-head-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.preset-copy-wrap{position:relative}
+.preset-copy-menu{position:absolute;top:100%;right:0;z-index:40;background:var(--bg-dialog);border:1px solid var(--border-3);border-radius:7px;min-width:150px;display:flex;flex-direction:column;padding:4px;gap:2px}
+.preset-copy-menu button{border:0;background:none;color:var(--text-1);text-align:left;padding:6px 9px;border-radius:5px;font-size:12px;cursor:pointer;font:inherit}
+.preset-copy-menu button:hover{background:var(--bg-sel)}
+.preset-copy-menu button:disabled{opacity:.4;cursor:default}
+.preset-rail-title{font-size:12px;font-weight:600;color:var(--text-3);margin:0}
+.preset-rail-list{display:flex;flex-direction:column;gap:7px;max-height:460px;overflow:auto}
+.preset-scope-hint{font-size:11px;color:var(--text-4);margin:0}
+.preset-model-actions{display:flex;gap:6px;align-items:center}
+.preset-probe-note{font-size:12px;color:var(--text-3);flex:1;min-width:0;line-height:1.5}
+.preset-model-add{display:flex;gap:6px;align-items:center}
+.preset-json{width:100%;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;color:var(--text-1);padding:8px;font-size:12px;resize:vertical;font-family:ui-monospace,Consolas,monospace}
+.preset-cap-ref{font-size:10.5px;margin:0}
+/* v2.6 新建任务弹窗补全：预置卡片行 / 直显条 / 隔离段选 / 管理链接 */
+.btn-link{border:0;background:none;color:var(--accent);cursor:pointer;padding:0 2px;font-size:11.5px;font:inherit;font-size:12px}
+.btn-link:hover{text-decoration:underline}
+.nt-agent-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.nt-pick{font-size:11px;color:var(--text-4);flex:none}
+.nt-pick.on{color:var(--accent);font-weight:600}
+.nt-direct-row{display:flex;align-items:flex-start;gap:10px}
+.nt-direct-label{font-size:12px;color:var(--text-3);font-weight:500;flex:none;min-width:64px;padding-top:6px}
+.nt-direct-control{display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+.nt-direct-control select{width:100%}
+.nt-direct-hint{font-size:10.5px;color:var(--text-4)}
+.nt-iso-block{display:flex;flex-direction:column;gap:6px}
+.nt-iso-label{font-size:12px;color:var(--text-3);font-weight:500;margin:0}
+.nt-iso-block .dialog-hint{margin:0}

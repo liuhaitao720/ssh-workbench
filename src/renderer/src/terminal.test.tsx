@@ -422,4 +422,67 @@ describe('v1.0.9 右键智能动作（Windows Terminal 默认语义：无选中=
     fireEvent.click(await screen.findByRole('menuitem', { name: '清屏' }))
     await waitFor(() => expect(clearSpy).toHaveBeenCalled())
   })
+
+  it('鼠标上报开启时（如 Claude Code）右键不透传鼠标序列且不误移光标，仅由 contextmenu 粘贴一次', async () => {
+    const api = installCwbMock({ projects: [project], tasks: [task] })
+    vi.mocked(api.clipboardReadText).mockResolvedValue('once-only')
+    openTerm()
+    await waitFor(() => expect(terminalCache.get('t-term')).toBeDefined())
+    const term = terminalCache.get('t-term')!
+    const host = document.querySelector('.term-host-active') as HTMLElement
+    // 模拟 Claude Code 开启 SGR 鼠标上报 + 括号粘贴
+    await new Promise<void>((resolve) =>
+      term.write('\x1b[?1000h\x1b[?1006h\x1b[?2004h', () => resolve())
+    )
+    expect(term.modes.mouseTrackingMode).toBe('vt200')
+    expect(term.modes.bracketedPasteMode).toBe(true)
+
+    const xtermEl = term.element!
+    let bubbleRightDown = 0
+    let bubbleRightUp = 0
+    let bubbleLeftDown = 0
+    xtermEl.addEventListener('mousedown', (ev) => {
+      if (ev.button === 2) bubbleRightDown++
+      if (ev.button === 0) bubbleLeftDown++
+    })
+    xtermEl.addEventListener('mouseup', (ev) => {
+      if (ev.button === 2) bubbleRightUp++
+    })
+
+    // 给宿主非零矩形，确保若未过滤 button!==0 则右键会命中 caretSequenceForClick
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 800,
+      height: 480,
+      right: 800,
+      bottom: 480,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    })
+
+    const focusSpy = vi.spyOn(term, 'focus')
+    vi.mocked(api.ptyWrite).mockClear()
+
+    // 右键按下+抬起：不得穿透到 xterm 自身鼠标上报监听器，也不得触发 caret 移位
+    fireEvent.mouseDown(xtermEl, { button: 2, clientX: 80, clientY: 0 })
+    fireEvent.mouseUp(xtermEl, { button: 2, clientX: 80, clientY: 0 })
+    expect(bubbleRightDown).toBe(0)
+    expect(bubbleRightUp).toBe(0)
+    expect(focusSpy).toHaveBeenCalled()
+    expect(api.ptyWrite).not.toHaveBeenCalled()
+
+    // contextmenu 触发唯一一次粘贴
+    fireEvent.contextMenu(host)
+    await waitFor(() => expect(api.clipboardReadText).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(api.ptyWrite).toHaveBeenCalledWith('t-term', '\x1b[200~once-only\x1b[201~')
+    )
+    expect(api.ptyWrite).toHaveBeenCalledTimes(1)
+
+    // 对照：左键（button=0）仍正常到达 xterm（点击选项/TUI 交互不受影响）
+    fireEvent.mouseDown(xtermEl, { button: 0, clientX: 80, clientY: 0 })
+    expect(bubbleLeftDown).toBe(1)
+  })
 })

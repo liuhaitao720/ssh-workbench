@@ -1,21 +1,18 @@
 /**
- * 第 2 步 W4+ 任务终端上下文条（确认单 3.1 任务面 + 4.1–4.4；v2.11 简化，2026-12-01 所有者指令）：
- * 左 = 任务 cwd；右 = **当前使用的模型**（mono 文本，省略号+title 全名）+ 「切换」动作按钮（动词标签）
- * + 占用条（百分比 + token 文字常驻，80% 变 warn 色但文字不变义，4.3）。
- * 浮层（简化后）= 探测到的模型清单：行名即模型名，点击=/model 注入热切换（4.1 主），
- * 行内 ⟳=--resume 重启兜底。档位别名行取消（provider 场景下 CLI 默认档位名无意义）。
- * 模型配置与任务同侧：远程任务由 main 读 VM 侧 providers.json 并以 VM 视角探测（ModelsDetectGet）。
+ * 第 2 步 W4+ 任务终端上下文条（确认单 3.1 任务面；v2.6 修订，2026-12-08 用户指令）：
+ * 左 = 任务 cwd；右 = 「文件」浮层 + 占用条（百分比 + token 文字常驻，80% 变 warn 色
+ * 但文字不变义，4.3）。v2.6 移除右上角模型切换（按钮+弹层+当前值）——模型/权限统一
+ * 在预置 Agent 档案与新建任务弹窗选择，任务条收敛为「文件 + 用量」两个只读信息面。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type {
   DeliverablesResult,
-  ModelsDetectResult,
   TaskRecord,
   TaskUsageSnapshot,
   TransferItem
 } from '../../../shared/types'
-import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../../shared/context-window'
+import { effectiveContextWindowOf } from '../../../shared/context-window'
 import { isDeliverableFile } from '../../../shared/deliverable-files'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
@@ -43,24 +40,6 @@ export function computeXferPosBesideFiles(
   const maxHeight = Math.max(240, Math.min(filesRect.height, vh - top - 12))
   return { left, top: Math.max(8, top), maxHeight: Math.min(maxHeight, vh - Math.max(8, top) - 12) }
 }
-
-/**
- * CodeBuddy 积分余额（2026-12-01 官方文档核实）：CLI 无余额命令、无公开 API；
- * 余额只在官网个人主页「套餐与用量」可见（docs/ide/Account/usage）。
- * 故 App 不解析 PTY、不读取账号令牌，只提供官网入口，数值留「—」不猜。
- */
-const CODEBUDDY_USAGE_URL = 'https://www.codebuddy.cn/home/'
-
-/** 4 档（2026-12-01 恢复）：行内容=provider 配置 slotModels；标签用 i18n 档位名 */
-const SLOTS: Array<{
-  id: 'opus' | 'sonnet' | 'haiku' | 'fable'
-  labelKey: 'term.model.opus' | 'term.model.sonnet' | 'term.model.haiku' | 'term.model.fable'
-}> = [
-  { id: 'opus', labelKey: 'term.model.opus' },
-  { id: 'sonnet', labelKey: 'term.model.sonnet' },
-  { id: 'haiku', labelKey: 'term.model.haiku' },
-  { id: 'fable', labelKey: 'term.model.fable' }
-]
 
 /**
  * 2026-12-01 所有者反馈「点清空记录，交付物列表还是一样没有清空」：
@@ -133,17 +112,12 @@ function resetClearedFiles(taskId: string): void {
 export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: boolean }): React.JSX.Element {
   const tr = useI18n()
   const localUsage = useAppStore((s) => s.usageByTask[task.id])
-  const contextWindow =
-    useAppStore((s) => s.uiSettings.contextWindowTokens) ?? DEFAULT_CONTEXT_WINDOW_TOKENS
+  const globalContextWindow = useAppStore((s) => s.uiSettings.contextWindowTokens)
+  const contextWindow = effectiveContextWindowOf(task, globalContextWindow)
   const fetchUsage = useAppStore((s) => s.fetchTaskUsage)
-  const inject = useAppStore((s) => s.switchTaskModelInject)
-  const restart = useAppStore((s) => s.switchTaskModelRestart)
-  const [open, setOpen] = useState(false)
-  const [detect, setDetect] = useState<ModelsDetectResult | null>(null)
   const [filesOpen, setFilesOpen] = useState(false)
   const [wrapupAt, setWrapupAt] = useState(() => readWrapupDismiss(task.id))
   const [files, setFiles] = useState<DeliverablesResult | null>(null)
-  const [sel, setSel] = useState('')
   const [copiedAt, setCopiedAt] = useState(0)
   // 稳定回调：2s 轮询重渲染不得重置「已复制」自动隐藏定时器
   const hideCopied = useCallback(() => setCopiedAt(0), [])
@@ -194,26 +168,6 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
       clearInterval(h)
     }
   }, [remote, taskCid, task.cwd, task.sessionId, task.agentId])
-
-  useEffect(() => {
-    if (!open) return
-    return pushEscape(() => setOpen(false))
-  }, [open])
-
-  // 浮层开时拉探测结果（provider 预设/探测 ∪ 历史 ∪ 缺省/固定模型）
-  useEffect(() => {
-    if (!open) return
-    let alive = true
-    void window.cwb.modelsDetectGet(task.id).then((r) => {
-      if (alive) {
-        setDetect(r)
-        setSel((cur) => (cur === '' ? (r.models[0] ?? '') : cur))
-      }
-    })
-    return () => {
-      alive = false
-    }
-  }, [open, task.id])
 
   // 2026-12-01 所有者指令：交付清单浮层（.cwb/deliverables.json；本机 fs / 远程 SFTP）
   useEffect(() => {
@@ -297,9 +251,13 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
 
   const tokens = usage?.tokens ?? null
   const pct = tokens === null ? null : Math.min(100, Math.round((tokens / contextWindow) * 100))
-  // R2：空闲且上下文 ≥40% 窗口时提醒收工压缩；确认/忽略后静默 30 分钟
+  // R2：空闲且上下文 ≥40% 窗口时提醒收工压缩；agy 无 TUI /compact，走 R1 冷回放与 R4 交接，不注入斜杠指令
   const showWrapup =
-    usage?.idle === true && pct !== null && pct >= 40 && Date.now() - wrapupAt > 30 * 60_000
+    task.agentId !== 'agy' &&
+    usage?.idle === true &&
+    pct !== null &&
+    pct >= 40 &&
+    Date.now() - wrapupAt > 30 * 60_000
   /** 路径辅助（posix/win 双分隔符） */
   const dirOf = (p: string): string => {
     const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
@@ -468,19 +426,6 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
   const swRows = deliverableWrites.filter(
     (p) => !isClearedHidden(p) && !visibleFiles.some((f) => f.path === p)
   )
-
-  // 4 档=provider 配置 slotModels 原样加载（缺失的档不渲染）；当前值=会话实测→任务固定→空
-  const slotEntries = SLOTS.map((x) => ({ ...x, name: detect?.slots?.[x.id] })).filter(
-    (x): x is (typeof SLOTS)[number] & { name: string } => x.name !== undefined
-  )
-  const currentRaw = usage?.model ?? (task.model !== undefined && task.model !== '' ? task.model : '')
-  const matchedSlot = SLOTS.find((x) => currentRaw !== '' && detect?.slots?.[x.id] === currentRaw)
-  const currentDisplay =
-    matchedSlot !== undefined
-      ? `${tr(matchedSlot.labelKey)} · ${currentRaw}`
-      : currentRaw !== ''
-        ? currentRaw
-        : '—'
 
   return (
     <>
@@ -687,155 +632,6 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
           {tr('term.wrapupCompact')}
         </button>
       )}
-      <span style={{ position: 'relative', display: 'inline-flex', gap: 6 }}>
-        {/* 2026-12-01 所有者指令：按钮名=当前模型；当前值显示在按钮之后；
-            4 档直接加载 provider 配置的 slotModels；下拉手动切换按钮=「切换」 */}
-        <button
-          type="button"
-          className="ctx-btn"
-          data-testid="model-btn"
-          aria-haspopup="menu"
-          aria-expanded={open}
-          title={tr('term.modelTitle')}
-          aria-label={tr('term.modelTitle')}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <Icon name="cpu" size={12} />
-          {task.agentId === 'codebuddy' ? tr('term.modelSwitch') : tr('term.modelCurrentBtn')}
-          <Icon name="chevron-down" size={12} />
-        </button>
-        {/* 2026-12-01 所有者指令：CodeBuddy 无法可靠查询费率/当前模型——隐藏这两项，
-            只保留「切换」按钮与弹窗内的原生 /model 面板入口；claude 行为不变。 */}
-        {task.agentId !== 'codebuddy' && (
-          <span className="ctxbar-model mono" data-testid="current-model" title={currentRaw !== '' ? currentRaw : undefined}>
-            {currentDisplay}
-          </span>
-        )}
-        {open && (
-          <div className="term-model-pop" role="menu" aria-label={tr('term.modelTitle')}>
-            {slotEntries.length > 0 && (
-              <>
-                {slotEntries.map((m) => (
-                  <div key={m.id} className="term-model-row">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="ctx-menu-item"
-                      data-testid={`model-slot-${m.id}`}
-                      onClick={() => {
-                        inject(task.id, m.name)
-                        setOpen(false)
-                      }}
-                    >
-                      {tr(m.labelKey)}
-                      <span className="mono" style={{ marginLeft: 'auto', color: 'var(--text-4)', fontSize: 11 }}>
-                        {m.name}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-icon"
-                      title={tr('term.modelRestart')}
-                      aria-label={tr('term.modelRestart')}
-                      onClick={() => {
-                        void restart(task.id, m.name)
-                        setOpen(false)
-                      }}
-                    >
-                      <Icon name="refresh" size={12} />
-                    </button>
-                  </div>
-                ))}
-                <div className="ctx-sep" />
-              </>
-            )}
-            {detect !== null && detect.models.length > 0 ? (
-              <div className="term-model-detect" data-testid="model-detect">
-                <span className="term-model-detect-label">
-                  {tr('term.modelDetected')}
-                  {detect.providerName !== undefined ? ` · ${detect.providerName}` : ''}
-                </span>
-                <div style={{ display: 'flex', gap: 6, padding: '4px 8px' }}>
-                  <select
-                    className="git-dialog-input"
-                    data-testid="model-select"
-                    value={sel}
-                    aria-label={tr('term.modelDetected')}
-                    onChange={(e) => setSel(e.target.value)}
-                  >
-                    {detect.models.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="btn small"
-                    disabled={sel === ''}
-                    onClick={() => {
-                      inject(task.id, sel)
-                      setOpen(false)
-                    }}
-                  >
-                    {tr('term.modelSwitch')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn small"
-                    disabled={sel === ''}
-                    title={tr('term.modelRestart')}
-                    onClick={() => {
-                      void restart(task.id, sel)
-                      setOpen(false)
-                    }}
-                  >
-                    <Icon name="refresh" size={12} />
-                  </button>
-                </div>
-              </div>
-            ) : slotEntries.length === 0 ? (
-              <span className="term-model-detect-empty">{tr('term.modelNone')}</span>
-            ) : null}
-            {task.agentId === 'codebuddy' && (
-              <>
-                <div className="ctx-sep" />
-                {/* CodeBuddy 原生 /model 面板：模型/倍率/思考强度由 CLI 自己渲染，天然一致 */}
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="ctx-menu-item"
-                  data-testid="model-native-panel"
-                  onClick={() => {
-                    void window.cwb.ptyWrite(task.id, '/model\r')
-                    setOpen(false)
-                  }}
-                >
-                  {tr('term.modelNativePanel')}
-                </button>
-                {/* 积分余额：官方文档只有官网入口（CLI 无命令、无公开 API），App 不碰令牌也不猜数值 */}
-                <div className="term-credit-row" data-testid="credit-balance">
-                  <span className="term-model-detect-label">{tr('term.creditBalance')}</span>
-                  <span className="term-credit-value mono" data-testid="credit-value">
-                    —
-                  </span>
-                  <button
-                    type="button"
-                    className="btn small"
-                    data-testid="credit-open-btn"
-                    title={tr('term.creditOpenTip')}
-                    aria-label={tr('term.creditOpenTip')}
-                    onClick={() => void window.cwb.openExternal(CODEBUDDY_USAGE_URL)}
-                  >
-                    {tr('term.creditOpen')}
-                  </button>
-                </div>
-                <span className="term-credit-hint">{tr('term.creditHint')}</span>
-              </>
-            )}
-          </div>
-        )}
-      </span>
       {/* 2026-12-01 所有者指令：复制成功自动隐藏提示（aria-live 礼貌级、不抢焦点） */}
       {copiedAt > 0 && <CopiedHint at={copiedAt} onDone={hideCopied} label={tr('term.copied')} />}
       {remote ? (

@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>预置 Agent 维护与新建任务弹窗 — 页面设计原型 v4（SSH Workbench）</title>
+<style>
+  :root{
+    --bg-app:#1e1f24; --bg-panel:#191a1f; --bg-dialog:#23242b; --bg-input:#14151a;
+    --bg-hover:#272932; --bg-sel:#2b2d36; --bg-sel-hover:#34363f;
+    --text-max:#fff; --text-1:#ececf1; --text-2:#d7d7db; --text-3:#9a9ca6; --text-4:#7f828d;
+    --border-1:#33353d; --border-2:#26272e; --border-3:#3a3c45;
+    --accent:#3d76b3; --accent-bg:#2f5f8f; --accent-soft:rgba(61,118,179,.16);
+    --link:#7db3e8;
+    --ok:#6ad08c; --ok-bg:#1f3d2b; --ok-border:#2c5a3d; --ok-dot:#3fb950;
+    --warn-text:#e3c66b; --warn-bg:#3a2f16; --warn-border:#5d4b1e;
+    --danger-text:#f0b0b0; --danger-bg:#4a2222; --btn-danger-bg:#6e2b2b; --btn-danger-border:#8f3a3a;
+    --claude:#d97757; --codebuddy:#00bc90; --agy:#3b82f6;
+    --shadow-lg:0 12px 40px rgba(0,0,0,.5);
+  }
+  [data-theme="light"]{
+    --bg-app:#f5f5f7; --bg-panel:#ececef; --bg-dialog:#ffffff; --bg-input:#ffffff;
+    --bg-hover:#e3e6ec; --bg-sel:#dee2ea; --bg-sel-hover:#d3d8e2;
+    --text-max:#1f2328; --text-1:#1f2328; --text-2:#4a4e57; --text-3:#6b7080; --text-4:#6b7080;
+    --border-1:#d0d3da; --border-2:#c4c8d0; --border-3:#c4c8d0;
+    --accent:#2f6fb0; --accent-bg:#2f6fb0; --accent-soft:rgba(47,111,176,.12);
+    --link:#1f5fa8;
+    --ok:#1a7f37; --ok-bg:#e2f3e8; --ok-border:#b5dfc5; --ok-dot:#2da44e;
+    --warn-text:#9a6700; --warn-bg:#faf3d6; --warn-border:#e3d491;
+    --danger-text:#b3473e; --danger-bg:#fdeaea; --btn-danger-bg:#c0392b; --btn-danger-border:#d5665e;
+    --shadow-lg:0 12px 40px rgba(0,0,0,.16);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg-app);color:var(--text-1);
+    font:13px/1.55 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    min-height:100vh;padding:16px 20px 36px;display:flex;flex-direction:column;align-items:center;gap:14px;
+  }
+  button,input,select,textarea{font:inherit;color:inherit}
+  button{cursor:pointer}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .mono{font-family:ui-monospace,Consolas,monospace;font-size:11.5px}
+
+  .proto-header{
+    width:1260px;max-width:100%;display:flex;align-items:center;justify-content:space-between;
+    gap:14px;flex-wrap:wrap;padding:12px 16px;background:var(--bg-panel);
+    border:1px solid var(--border-1);border-radius:10px;
+  }
+  .proto-title h1{font-size:15px;font-weight:650;color:var(--text-max)}
+  .proto-title p{font-size:12px;color:var(--text-3);margin-top:2px}
+  .proto-nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .proto-tab{
+    border:1px solid var(--border-3);background:var(--bg-dialog);color:var(--text-2);
+    border-radius:7px;padding:6px 13px;font-size:12px;font-weight:500;
+  }
+  .proto-tab:hover{background:var(--bg-hover);border-color:var(--accent)}
+  .proto-tab.active{background:var(--accent-bg);border-color:var(--accent);color:#fff;font-weight:600}
+
+  .btn{
+    border:1px solid var(--border-3);background:var(--bg-panel);color:var(--text-2);
+    border-radius:6px;padding:6px 12px;font-size:12px;display:inline-flex;align-items:center;gap:6px;
+  }
+  .btn:hover{background:var(--bg-hover);border-color:var(--accent)}
+  .btn.primary{background:var(--accent-bg);border-color:var(--accent);color:#fff;font-weight:550}
+  .btn.danger{background:var(--btn-danger-bg);border-color:var(--btn-danger-border);color:#fff}
+  .btn.small{padding:4px 9px;font-size:11px}
+
+  .pill{
+    display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2px 8px;border-radius:999px;
+    border:1px solid var(--border-3);background:var(--bg-sel);color:var(--text-2);white-space:nowrap;
+  }
+  .pill.ok{border-color:var(--ok-border);background:var(--ok-bg);color:var(--ok)}
+  .pill.warn{border-color:var(--warn-border);background:var(--warn-bg);color:var(--warn-text)}
+  .pill.accent{border-color:var(--accent);background:var(--accent-soft);color:var(--link)}
+
+  .cli-dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+  .cli-dot.claude{background:var(--claude)}
+  .cli-dot.codebuddy{background:var(--codebuddy)}
+  .cli-dot.agy{background:var(--agy)}
+
+  .hint{font-size:11.5px;color:var(--text-3);line-height:1.5}
+  .field{display:flex;flex-direction:column;gap:5px}
+  .field label{font-size:11.5px;color:var(--text-3);font-weight:500;display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .input,.select,.textarea{
+    width:100%;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;
+    padding:6px 10px;font-size:12.5px;color:var(--text-1);
+  }
+  .input:hover,.select:hover,.textarea:hover{border-color:var(--accent)}
+  .textarea{min-height:180px;resize:vertical;line-height:1.5}
+
+  .seg-group{display:inline-flex;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;padding:2px;gap:2px}
+  .seg-btn{border:0;background:none;color:var(--text-3);padding:5px 11px;border-radius:4px;font-size:12px;display:inline-flex;align-items:center;gap:6px}
+  .seg-btn.active{background:var(--bg-sel);color:var(--text-max);font-weight:600}
+
+  .view-stage{width:1260px;max-width:100%}
+  .view-panel[hidden]{display:none}
+  .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+  .grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  .grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+
+  .settings-dialog{
+    background:var(--bg-dialog);border:1px solid var(--border-1);border-radius:10px;
+    box-shadow:var(--shadow-lg);overflow:hidden;display:flex;flex-direction:column;min-height:720px;
+  }
+  .dlg-title{display:flex;align-items:center;justify-content:space-between;padding:11px 18px;border-bottom:1px solid var(--border-2)}
+  .dlg-title b{font-size:14px;color:var(--text-max)}
+  .scope-bar{display:flex;align-items:center;gap:8px;padding:8px 18px;border-bottom:1px solid var(--border-2);background:var(--bg-panel);flex-wrap:wrap}
+  .scope-tab{padding:4px 12px;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-dialog);font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px}
+  .scope-tab.active{border-color:var(--accent);background:var(--bg-sel);color:var(--text-max);font-weight:600}
+
+  .settings-layout{display:flex;flex:1;min-height:0}
+  .settings-nav{width:184px;flex:none;border-right:1px solid var(--border-2);padding:8px 0;background:var(--bg-panel)}
+  .nav-grp{font-size:10px;letter-spacing:.1em;color:var(--text-4);padding:10px 16px 4px;text-transform:uppercase}
+  .nav-item{
+    width:100%;text-align:left;border:0;background:none;padding:7px 16px;font-size:12.5px;color:var(--text-2);
+    border-left:2px solid transparent;display:flex;flex-direction:column;gap:1px;
+  }
+  .nav-item:hover{background:var(--bg-hover)}
+  .nav-item.active{background:var(--bg-sel);border-left-color:var(--accent);color:var(--text-max);font-weight:600}
+  .nav-sub{font-size:10.5px;color:var(--text-4);font-weight:400}
+
+  .settings-content{flex:1;min-width:0;padding:14px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+  .sub-tabbar{display:flex;gap:6px;border-bottom:1px solid var(--border-2);padding-bottom:8px;align-items:center}
+  .sub-tab{border:1px solid transparent;background:none;color:var(--text-3);padding:5px 12px;border-radius:6px;font-size:12.5px}
+  .sub-tab.active{background:var(--bg-sel);border-color:var(--border-3);color:var(--text-max);font-weight:600}
+
+  .preset-workspace{display:grid;grid-template-columns:270px minmax(0,1fr);gap:14px;align-items:start}
+  .preset-rail{display:flex;flex-direction:column;gap:8px}
+  .preset-card{
+    border:1px solid var(--border-2);background:var(--bg-panel);border-radius:8px;padding:10px 12px;
+    cursor:pointer;display:flex;flex-direction:column;gap:5px;
+  }
+  .preset-card:hover{border-color:var(--accent)}
+  .preset-card.active{border-color:var(--accent);background:var(--bg-sel)}
+
+  .editor-pane{display:flex;flex-direction:column;gap:12px}
+  .section-card{background:var(--bg-panel);border:1px solid var(--border-2);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+  .section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .section-head h3{font-size:13px;font-weight:600;color:var(--text-max)}
+
+  .cc-box{
+    background:var(--bg-dialog);border:1px solid var(--border-3);border-radius:7px;padding:10px 12px;
+    display:flex;flex-direction:column;gap:7px;
+  }
+  .kv-grid{display:grid;grid-template-columns:130px minmax(0,1fr);gap:5px 10px;font-size:12px}
+  .kv-grid dt{color:var(--text-3)}
+  .kv-grid dd{color:var(--text-1);overflow-wrap:anywhere}
+
+  .pwd-wrap{position:relative;display:flex;align-items:center}
+  .pwd-wrap .input{padding-right:52px}
+  .pwd-toggle{position:absolute;right:6px;border:0;background:var(--bg-sel);color:var(--text-3);border-radius:4px;padding:2px 7px;font-size:11px}
+
+  .slot-block.disabled{opacity:.45;pointer-events:none}
+
+  .model-table{width:100%;border-collapse:collapse;font-size:12px}
+  .model-table th{text-align:left;padding:7px 8px;color:var(--text-3);border-bottom:1px solid var(--border-2);font-size:11px;background:var(--bg-dialog)}
+  .model-table td{padding:7px 8px;border-bottom:1px solid var(--border-2);vertical-align:middle}
+  .model-table tr.off{opacity:.46}
+  .score-mini{display:inline-flex;align-items:center;gap:4px;font-family:ui-monospace,Consolas,monospace;font-size:11px}
+  .bar-bg{width:36px;height:5px;border-radius:99px;background:var(--bg-input);overflow:hidden;display:inline-block}
+  .bar-fg{height:100%;background:var(--accent)}
+  .bar-fg.hi{background:var(--ok-dot)}
+
+  /* 新建任务弹窗（无折叠，直接显示默认模型与权限） */
+  .nt-stage{display:grid;grid-template-columns:530px minmax(0,1fr);gap:18px;align-items:start}
+  .nt-dialog{
+    background:var(--bg-dialog);border:1px solid var(--border-1);border-radius:10px;
+    box-shadow:var(--shadow-lg);padding:18px 20px;display:flex;flex-direction:column;gap:14px;
+  }
+  .nt-agent-item{
+    border:1px solid var(--border-3);background:var(--bg-panel);border-radius:8px;padding:9px 12px;
+    cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  }
+  .nt-agent-item:hover{border-color:var(--accent)}
+  .nt-agent-item.active{border-color:var(--accent);background:var(--bg-sel)}
+  .nt-direct-bar{
+    background:var(--bg-panel);border:1px solid var(--border-2);border-radius:8px;padding:11px 12px;
+    display:flex;flex-direction:column;gap:10px;
+  }
+
+  @media (max-width:1024px){
+    .preset-workspace,.nt-stage,.grid-2,.grid-3,.grid-4{grid-template-columns:1fr}
+    .settings-nav{display:none}
+  }
+</style>
+</head>
+<body>
+
+<header class="proto-header">
+  <div class="proto-title">
+    <h1>SSH Workbench · 预置 Agent 维护与新建任务弹窗（v4 确认修订版）</h1>
+    <p>修订点：① Claude CLI 按「cc-switch 配置 / 自定义网关（Anthropic/OpenAI）」按需显隐录入项；② 新建任务弹窗取消折叠，直接常驻显示模型与权限模式。</p>
+  </div>
+  <nav class="proto-nav">
+    <button type="button" class="proto-tab active" data-view="settings">页面 1：设置中心 → 预置 Agent 维护</button>
+    <button type="button" class="proto-tab" data-view="newtask">页面 2：新建任务弹窗（直显模型与权限）</button>
+    <button type="button" class="btn small" id="themeBtn">切换浅色</button>
+  </nav>
+</header>
+
+<main class="view-stage">
+
+<!-- ===================================================================
+     页面 1：设置中心 -> 预置 Agent 维护
+=================================================================== -->
+<section class="view-panel" id="view-settings">
+  <div class="settings-dialog" role="dialog" aria-label="设置中心">
+    <div class="dlg-title">
+      <b>设置</b>
+      <span class="hint">替代原「Agent CLI」与「模型服务」，左栏保持 5 大场景分组不变</span>
+    </div>
+
+    <div class="scope-bar">
+      <button type="button" class="scope-tab active" data-scope="local">本机</button>
+      <button type="button" class="scope-tab" data-scope="remote"><span class="cli-dot" style="background:var(--ok-dot)"></span> ubuntu-dev-01</button>
+      <span style="margin-left:auto" class="hint" id="scopeHintText">当前编辑：本机预置 Agent 与网关凭据（仅存本机 userData）</span>
+    </div>
+
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="设置分类">
+        <div class="nav-grp">工作台</div>
+        <button type="button" class="nav-item"><span>通用</span><span class="nav-sub">深色 · 15px</span></button>
+        <div class="nav-grp">Agent</div>
+        <button type="button" class="nav-item active"><span>预置 Agent</span><span class="nav-sub" id="navDefaultSummary">默认：Claude (cc-switch)</span></button>
+        <div class="nav-grp">连接与网络</div>
+        <button type="button" class="nav-item"><span>连接与自检</span><span class="nav-sub">1 台服务器</span></button>
+        <button type="button" class="nav-item"><span>本地代理</span><span class="nav-sub">已停止</span></button>
+        <div class="nav-grp">扩展</div>
+        <button type="button" class="nav-item"><span>通知</span><span class="nav-sub">已开启</span></button>
+        <button type="button" class="nav-item"><span>Skills</span></button>
+        <div class="nav-grp">关于</div>
+        <button type="button" class="nav-item"><span>关于与更新</span><span class="nav-sub">v2.6.0</span></button>
+      </nav>
+
+      <div class="settings-content">
+        <div class="sub-tabbar">
+          <button type="button" class="sub-tab active" data-sub="presets">预置 Agent 档案</button>
+          <button type="button" class="sub-tab" data-sub="env">CLI 环境、账号与全局治理</button>
+        </div>
+
+        <!-- 子页签 A：预置 Agent 档案维护 -->
+        <div id="sub-presets" class="preset-workspace">
+          <div class="preset-rail">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <b style="font-size:12.5px">预置 Agent 列表</b>
+              <button type="button" class="btn primary small" id="addPresetBtn">＋ 新增预置</button>
+            </div>
+            <div id="presetList" style="display:flex;flex-direction:column;gap:8px"></div>
+          </div>
+
+          <div class="editor-pane">
+            <!-- 1. 基本信息与默认参数 -->
+            <div class="section-card">
+              <div class="section-head">
+                <h3 id="edHeaderTitle">编辑预置 Agent</h3>
+                <div style="display:flex;gap:6px">
+                  <button type="button" class="btn small" id="copyRemoteBtn">复制到远程…</button>
+                  <button type="button" class="btn small" id="dupBtn">复制副本</button>
+                  <button type="button" class="btn small danger" id="delBtn">删除</button>
+                </div>
+              </div>
+
+              <div class="grid-3">
+                <div class="field">
+                  <label>预置名称</label>
+                  <input class="input" id="fName" type="text">
+                </div>
+                <div class="field">
+                  <label>底层 CLI 引擎</label>
+                  <select class="select" id="fCli">
+                    <option value="claude">Claude CLI (claude)</option>
+                    <option value="codebuddy">CodeBuddy CLI (codebuddy)</option>
+                    <option value="agy">AGY CLI (agy)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>默认权限模式</label>
+                  <select class="select" id="fPerm"></select>
+                </div>
+              </div>
+
+              <div class="grid-3">
+                <div class="field">
+                  <label>默认模型 <span class="hint" style="font-size:10.5px">新建任务直接预选</span></label>
+                  <select class="select mono" id="fDefModel"></select>
+                </div>
+                <div class="field">
+                  <label>上下文窗口大小 <span class="hint" style="font-size:10.5px">10K~2M</span></label>
+                  <div style="display:flex;gap:6px">
+                    <select class="select" id="fWinQuick" style="width:96px;flex:none">
+                      <option value="128000">128K</option>
+                      <option value="200000">200K</option>
+                      <option value="256000">256K</option>
+                      <option value="1000000">1M</option>
+                      <option value="custom">自定义</option>
+                    </select>
+                    <input class="input mono" id="fWinNum" type="number" min="10000" max="2000000" step="1000">
+                  </div>
+                </div>
+                <div class="field">
+                  <label>默认项设置</label>
+                  <label style="display:inline-flex;align-items:center;gap:7px;padding-top:7px;cursor:pointer;color:var(--text-1)">
+                    <input type="checkbox" id="fIsDefault"> 设为新建任务默认预置
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2A. Claude CLI 专属：按「使用 cc-switch 配置」与「自定义网关」按需显示不同录入信息 -->
+            <div class="section-card" id="claudeProviderCard">
+              <div class="section-head">
+                <div>
+                  <h3>关联 Provider（Claude CLI）</h3>
+                  <p class="hint" id="claudeProviderSubHint">根据所选模式按需显示对应配置项</p>
+                </div>
+                <div class="seg-group" id="fProviderSourceSeg">
+                  <button type="button" class="seg-btn active" data-src="cc-switch">使用 cc-switch 配置</button>
+                  <button type="button" class="seg-btn" data-src="custom">自定义网关</button>
+                </div>
+              </div>
+
+              <!-- 模式 1：使用 cc-switch 配置（零冗余录入框，仅显示实时生效状态） -->
+              <div id="paneCcSwitch" class="cc-box">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                  <span style="font-weight:600;font-size:12.5px;color:var(--text-max)">
+                    <span class="pill ok" style="margin-right:6px">已同步生效配置</span>
+                    自动读取 <span class="mono">~/.claude/settings.json</span>（无需在此重复录入端点与密钥）
+                  </span>
+                  <button type="button" class="btn small" id="refreshCcBtn">↻ 重新读取</button>
+                </div>
+                <dl class="kv-grid">
+                  <dt>生效端点 (Base URL)</dt>
+                  <dd class="mono">https://api.example-gateway.com/anthropic</dd>
+                  <dt>鉴权状态</dt>
+                  <dd class="mono">ANTHROPIC_AUTH_TOKEN（已配置 · 脱敏隐藏）</dd>
+                  <dt>cc-switch 主模型</dt>
+                  <dd class="mono">glm-5.0</dd>
+                  <dt>四档映射 (Slots)</dt>
+                  <dd class="mono">Opus → glm-5.0 · Sonnet → glm-5.0 · Haiku → glm-4.5-air</dd>
+                </dl>
+              </div>
+
+              <!-- 模式 2：自定义网关（按需显示完整网关录入字段，协议切换进一步联动鉴权与四档映射） -->
+              <div id="paneCustomGw" hidden style="display:flex;flex-direction:column;gap:10px">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-bottom:6px;border-bottom:1px solid var(--border-2)">
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span class="hint">从已有网关配置填入：</span>
+                    <select class="select" id="gwTemplateSel" style="width:210px;padding:3px 8px;font-size:11.5px">
+                      <option value="">-- 手动填写 / 当前值 --</option>
+                      <option value="anthropic">Anthropic 官方格式示例</option>
+                      <option value="compat">国内 Anthropic 兼容网关示例</option>
+                      <option value="openai">OpenAI Chat 兼容网关示例</option>
+                    </select>
+                  </div>
+                  <div class="seg-group" id="gwModeSeg">
+                    <button type="button" class="seg-btn active" data-m="form">表单视图</button>
+                    <button type="button" class="seg-btn" data-m="json">JSON 视图</button>
+                  </div>
+                </div>
+
+                <!-- 表单视图 -->
+                <div id="gwFormView" style="display:flex;flex-direction:column;gap:10px">
+                  <div class="grid-2">
+                    <div class="field">
+                      <label>端点协议格式</label>
+                      <select class="select" id="gwFormat">
+                        <option value="anthropic">Anthropic 原生 / 兼容协议</option>
+                        <option value="openai">OpenAI Chat Completions 兼容</option>
+                      </select>
+                    </div>
+                    <div class="field" id="gwKeyTypeField">
+                      <label>鉴权头方式（Anthropic 协议）</label>
+                      <select class="select" id="gwKeyType">
+                        <option value="auth_token">ANTHROPIC_AUTH_TOKEN (Bearer，缺省)</option>
+                        <option value="api_key">ANTHROPIC_API_KEY (x-api-key)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="grid-2">
+                    <div class="field">
+                      <label>API 端点 Base URL <span style="color:var(--danger-text)">*</span></label>
+                      <input class="input mono" id="gwBaseUrl" type="text" placeholder="https://api.anthropic.com">
+                    </div>
+                    <div class="field">
+                      <label>API Key / Token <span class="hint" style="font-size:10.5px">仅存本机/VM，不入库</span></label>
+                      <div class="pwd-wrap">
+                        <input class="input mono" id="gwApiKey" type="password" placeholder="请输入网关密钥">
+                        <button type="button" class="pwd-toggle" id="pwdToggleBtn">显示</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label>网络代理 Proxy URL（可选） <span class="hint" style="font-size:10.5px">自动豁免 127.0.0.1,localhost 保护本地 hooks</span></label>
+                    <input class="input mono" id="gwProxy" type="text" placeholder="如 http://127.0.0.1:7890（直连端点留空）">
+                  </div>
+
+                  <!-- 仅 Anthropic 协议显示/启用四档模型映射 -->
+                  <div id="gwSlotsSection" style="border-top:1px solid var(--border-2);padding-top:8px">
+                    <div class="hint" style="margin-bottom:6px;color:var(--text-2);font-weight:500">档位模型映射（Slot Models · Anthropic 协议下注入 ANTHROPIC_DEFAULT_*_MODEL）</div>
+                    <div class="grid-4">
+                      <div class="field"><label>Opus 档</label><input class="input mono" id="gwSlotOpus" placeholder="可选映射"></div>
+                      <div class="field"><label>Sonnet 档</label><input class="input mono" id="gwSlotSonnet" placeholder="可选映射"></div>
+                      <div class="field"><label>Haiku 档</label><input class="input mono" id="gwSlotHaiku" placeholder="可选映射"></div>
+                      <div class="field"><label>Fable 档</label><input class="input mono" id="gwSlotFable" placeholder="可选映射"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- JSON 视图 -->
+                <div id="gwJsonView" hidden>
+                  <p class="hint" style="margin-bottom:6px">与表单双向同步，可直接粘贴 cc-switch 或现有 providers.json 配置 JSON：</p>
+                  <textarea class="textarea mono" id="gwJsonText" spellcheck="false"></textarea>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2B. CodeBuddy / AGY 专属：平台 Auth 状态提示卡 -->
+            <div class="section-card" id="platformAuthCard" hidden>
+              <div class="section-head">
+                <h3 id="platTitle">平台 Auth 认证状态</h3>
+                <span class="pill ok">已登录平台账号</span>
+              </div>
+              <p class="hint" id="platDesc"></p>
+              <div>
+                <button type="button" class="btn small" onclick="switchSubTab('env')">前往「CLI 环境与账号」管理登录/安装 →</button>
+              </div>
+            </div>
+
+            <!-- 3. 模型自动探测、勾选与能力评估 -->
+            <div class="section-card">
+              <div class="section-head">
+                <div>
+                  <h3>支持的模型列表与能力参考</h3>
+                  <p class="hint">自动探测并勾选启用列表；已勾选模型将直接出现在新建任务弹窗的「模型」下拉框中</p>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center">
+                  <button type="button" class="btn small" id="addManualModelBtn">＋ 手动加模型</button>
+                  <button type="button" class="btn primary small" id="probeBtn">⚡ 自动探测模型</button>
+                </div>
+              </div>
+              <span class="hint" id="probeStatusMsg" style="color:var(--ok)"></span>
+
+              <div style="overflow-x:auto">
+                <table class="model-table">
+                  <thead>
+                    <tr>
+                      <th style="width:44px">启用</th>
+                      <th style="width:52px">设默认</th>
+                      <th>模型 ID</th>
+                      <th style="width:62px" id="th1M">1M长窗</th>
+                      <th>公开窗口/倍率</th>
+                      <th>架构推理</th>
+                      <th>长窗预研</th>
+                      <th>编码开发</th>
+                      <th>评审测试</th>
+                      <th style="width:44px"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="modelTbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <span class="hint" id="saveToast" style="color:var(--ok)"></span>
+              <button type="button" class="btn primary" id="savePresetBtn">保存预置 Agent</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 子页签 B：CLI 环境、账号与全局治理 -->
+        <div id="sub-env" hidden style="display:flex;flex-direction:column;gap:12px">
+          <div class="grid-3">
+            <div class="section-card">
+              <div class="section-head"><h3><span class="cli-dot claude"></span> Claude CLI</h3><span class="pill ok">v2.1.301</span></div>
+              <p class="hint">可执行文件已就绪</p>
+              <div style="display:flex;gap:6px;margin-top:auto">
+                <button type="button" class="btn small">检查更新</button>
+                <button type="button" class="btn small">重新安装</button>
+              </div>
+            </div>
+            <div class="section-card">
+              <div class="section-head"><h3><span class="cli-dot codebuddy"></span> CodeBuddy CLI</h3><span class="pill ok">v2.188.0</span></div>
+              <p class="hint">平台 Auth 账号管理（关闭运行中的 CodeBuddy 窗口后可执行）：</p>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
+                <button type="button" class="btn small">切换账号 (/login)</button>
+                <button type="button" class="btn small danger">退出 (/logout)</button>
+                <button type="button" class="btn small">查看官网积分 ↗</button>
+              </div>
+            </div>
+            <div class="section-card">
+              <div class="section-head"><h3><span class="cli-dot agy"></span> AGY CLI</h3><span class="pill ok">已登录</span></div>
+              <p class="hint">探测状态：<span class="mono">agy --version</span> 正常 · <span class="mono">agy usage</span> 已认证</p>
+              <div style="display:flex;gap:6px;margin-top:auto">
+                <button type="button" class="btn small">重新探测状态</button>
+              </div>
+            </div>
+          </div>
+          <div class="section-card">
+            <div class="section-head"><h3>全局上下文治理策略（TokenGovernor）</h3></div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+              <input type="checkbox">
+              <span><b>仅自动压缩，不提示切换交接任务</b>（上下文达预置窗口 75% 时自动注入 <span class="mono">/compact</span>，不弹交接提示）</span>
+            </label>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================
+     页面 2：新建任务弹窗（取消折叠，直接常驻显示默认模型和权限）
+=================================================================== -->
+<section class="view-panel" id="view-newtask" hidden>
+  <div class="nt-stage">
+    <div class="nt-dialog" role="dialog" aria-label="新建任务">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h3 style="font-size:14.5px;font-weight:650;color:var(--text-max)">在 “ssh-workbench” 新建任务</h3>
+        <a href="#" onclick="switchTopView('settings');return false" style="font-size:11.5px;color:var(--link);text-decoration:none">管理预置 Agent ↗</a>
+      </div>
+
+      <div class="field">
+        <label>任务名称</label>
+        <input class="input" id="ntName" type="text" value="重构设置中心预置 Agent 与 cc-switch 对接">
+      </div>
+
+      <div class="field">
+        <label>选择预置 Agent <span class="hint" id="ntWindowTag">上下文窗口：200K</span></label>
+        <div id="ntPresetCards" style="display:flex;flex-direction:column;gap:7px"></div>
+      </div>
+
+      <!-- 直接常驻显示默认模型和权限模式（无折叠！） -->
+      <div class="nt-direct-bar">
+        <div class="grid-2">
+          <div class="field">
+            <label>模型 <span class="hint" style="font-size:10.5px">默认带出预置模型，可直接切换</span></label>
+            <select class="select mono" id="ntDirectModel"></select>
+          </div>
+          <div class="field">
+            <label>权限模式 <span class="hint" style="font-size:10.5px">默认带出预置权限</span></label>
+            <select class="select" id="ntDirectPerm"></select>
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Git 工作区隔离（仅 Git 项目显示）</label>
+        <div class="seg-group" id="ntIsoSeg">
+          <button type="button" class="seg-btn active">独立 Worktree（推荐）</button>
+          <button type="button" class="seg-btn">共享项目根目录</button>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:4px">
+        <button type="button" class="btn">取消</button>
+        <button type="button" class="btn primary">新建任务</button>
+      </div>
+    </div>
+
+    <div class="section-card">
+      <div class="section-head"><h3>v4 确认项落地对照</h3></div>
+      <ul style="padding-left:18px;font-size:12px;color:var(--text-2);display:flex;flex-direction:column;gap:8px">
+        <li><b>Claude CLI 按需显隐录入信息</b>：
+          <br>• 选 <b>使用 cc-switch 配置</b>：隐藏所有网关输入框，只读展示 <span class="mono">~/.claude/settings.json</span> 当前生效状态；
+          <br>• 选 <b>自定义网关</b>：展开 Base URL、API Key、代理等录入项；且在 <b>OpenAI Chat 兼容协议</b> 下自动隐藏 Anthropic 专属的「鉴权头二选一」与「四档 Slot 映射」，只保留所需字段。</li>
+        <li><b>新建任务弹窗取消折叠，直显模型与权限</b>：
+          <br>• 点选上方任意预置 Agent，「模型」与「权限模式」两栏常驻直接显示并自动同步为该预置的默认值，无需点开任何高级折叠即可一眼核对或临时改选。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<script>
+const BENCH = {
+  'claude-opus-4-6':   { win:'1M',   cost:'3.0x', arch:97, res:94, code:95, rev:96 },
+  'claude-sonnet-4-6': { win:'200K', cost:'1.0x', arch:89, res:87, code:92, rev:91 },
+  'claude-haiku-4-5':  { win:'200K', cost:'0.3x', arch:74, res:76, code:84, rev:80 },
+  'glm-5.0':           { win:'256K', cost:'0.25x',arch:83, res:84, code:88, rev:84 },
+  'glm-4.5-air':       { win:'128K', cost:'0.1x', arch:70, res:72, code:78, rev:74 },
+  'deepseek-v3.2':     { win:'128K', cost:'0.2x', arch:81, res:79, code:87, rev:82 },
+  'gemini-3-pro':      { win:'1M',   cost:'1.2x', arch:92, res:98, code:90, rev:92 }
+};
+
+const PERMS = {
+  claude:[
+    {v:'default',l:'标准确认 (Default)'},
+    {v:'auto',l:'Auto Mode (--permission-mode auto)'},
+    {v:'plan',l:'Plan 只读 (--permission-mode plan)'},
+    {v:'bypass',l:'跳过全部确认 (--dangerously-skip-permissions)'}
+  ],
+  codebuddy:[
+    {v:'default',l:'标准确认 (Default)'},
+    {v:'bypass',l:'跳过全部确认 (-y)'}
+  ],
+  agy:[
+    {v:'default',l:'标准确认 (Default)'},
+    {v:'bypass',l:'跳过全部确认 (--dangerously-skip-permissions)'}
+  ]
+};
+
+const GW_TEMPLATES = {
+  anthropic:{ format:'anthropic', keyType:'api_key', baseUrl:'https://api.anthropic.com', apiKey:'', proxyUrl:'http://127.0.0.1:7890', slotOpus:'claude-opus-4-6', slotSonnet:'claude-sonnet-4-6', slotHaiku:'claude-haiku-4-5', slotFable:'' },
+  compat:{ format:'anthropic', keyType:'auth_token', baseUrl:'https://api.example-gateway.com/anthropic', apiKey:'', proxyUrl:'', slotOpus:'glm-5.0', slotSonnet:'glm-5.0', slotHaiku:'glm-4.5-air', slotFable:'' },
+  openai:{ format:'openai', keyType:'auth_token', baseUrl:'https://api.example-openai.com/v1', apiKey:'', proxyUrl:'', slotOpus:'', slotSonnet:'', slotHaiku:'', slotFable:'' }
+};
+
+let PRESETS = [
+  {
+    id:'p-cc', name:'Claude (跟随 cc-switch)', cli:'claude', perm:'auto', window:200000, isDefault:true,
+    providerSource:'cc-switch',
+    gateway:{ format:'anthropic', keyType:'auth_token', baseUrl:'', apiKey:'', proxyUrl:'', slotOpus:'', slotSonnet:'', slotHaiku:'', slotFable:'' },
+    defaultModel:'',
+    models:[
+      { id:'glm-5.0', enabled:true, oneM:false },
+      { id:'glm-4.5-air', enabled:true, oneM:false }
+    ]
+  },
+  {
+    id:'p-gw', name:'Claude · 官方直连网关', cli:'claude', perm:'default', window:1000000, isDefault:false,
+    providerSource:'custom',
+    gateway:{ ...GW_TEMPLATES.anthropic },
+    defaultModel:'claude-sonnet-4-6',
+    models:[
+      { id:'claude-opus-4-6', enabled:true, oneM:true },
+      { id:'claude-sonnet-4-6', enabled:true, oneM:true },
+      { id:'claude-haiku-4-5', enabled:true, oneM:false }
+    ]
+  },
+  {
+    id:'p-cb', name:'CodeBuddy 编码主力', cli:'codebuddy', perm:'bypass', window:256000, isDefault:false,
+    providerSource:'platform',
+    gateway:{ format:'anthropic', keyType:'auth_token', baseUrl:'', apiKey:'', proxyUrl:'', slotOpus:'', slotSonnet:'', slotHaiku:'', slotFable:'' },
+    defaultModel:'glm-5.0',
+    models:[
+      { id:'glm-5.0', enabled:true, oneM:false },
+      { id:'deepseek-v3.2', enabled:true, oneM:false }
+    ]
+  },
+  {
+    id:'p-agy', name:'Antigravity (AGY)', cli:'agy', perm:'default', window:1000000, isDefault:false,
+    providerSource:'platform',
+    gateway:{ format:'anthropic', keyType:'auth_token', baseUrl:'', apiKey:'', proxyUrl:'', slotOpus:'', slotSonnet:'', slotHaiku:'', slotFable:'' },
+    defaultModel:'gemini-3-pro',
+    models:[
+      { id:'gemini-3-pro', enabled:true, oneM:true },
+      { id:'claude-sonnet-4-6', enabled:true, oneM:false }
+    ]
+  }
+];
+
+let curId = PRESETS[0].id;
+let ntSelectedId = PRESETS[0].id;
+let gwViewMode = 'form';
+
+function switchTopView(v) {
+  document.querySelectorAll('.proto-tab').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  document.querySelectorAll('.view-panel').forEach(p => p.hidden = p.id !== 'view-' + v);
+  if (v === 'newtask') renderNewTask();
+}
+document.querySelectorAll('.proto-tab').forEach(b => b.addEventListener('click', () => switchTopView(b.dataset.view)));
+
+function switchSubTab(sub) {
+  document.querySelectorAll('.sub-tab').forEach(b => b.classList.toggle('active', b.dataset.sub === sub));
+  document.getElementById('sub-presets').style.display = sub === 'presets' ? 'grid' : 'none';
+  document.getElementById('sub-env').hidden = sub !== 'env';
+}
+document.querySelectorAll('.sub-tab').forEach(b => b.addEventListener('click', () => switchSubTab(b.dataset.sub)));
+
+document.getElementById('themeBtn').addEventListener('click', function(){
+  const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  this.textContent = next === 'dark' ? '切换浅色' : '切换深色';
+});
+
+document.querySelectorAll('.scope-tab').forEach(t => t.addEventListener('click', () => {
+  document.querySelectorAll('.scope-tab').forEach(x => x.classList.remove('active'));
+  t.classList.add('active');
+  document.getElementById('scopeHintText').textContent = t.dataset.scope === 'local'
+    ? '当前编辑：本机预置 Agent 与网关凭据（仅存本机 userData）'
+    : '当前编辑：远程 ubuntu-dev-01 预置 Agent（读取远端 ~/.claude/settings.json 与 ~/.cwb/）';
+}));
+
+function sourceBadgeText(p) {
+  if (p.cli === 'claude') return p.providerSource === 'cc-switch' ? 'cc-switch' : '自定义网关';
+  return '平台 Auth';
+}
+
+function defaultModelLabel(p) {
+  if (p.defaultModel) return p.defaultModel;
+  return p.cli === 'claude' && p.providerSource === 'cc-switch' ? '跟随 cc-switch' : 'CLI默认';
+}
+
+function renderList() {
+  const def = PRESETS.find(x => x.isDefault) || PRESETS[0];
+  document.getElementById('navDefaultSummary').textContent = '默认：' + def.name;
+  const el = document.getElementById('presetList');
+  el.innerHTML = PRESETS.map(p => `
+    <div class="preset-card ${p.id === curId ? 'active' : ''}" data-id="${p.id}">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+        <b style="font-size:12.5px;color:var(--text-max)"><span class="cli-dot ${p.cli}" style="margin-right:6px"></span>${p.name}</b>
+        ${p.isDefault ? '<span class="pill ok">默认</span>' : ''}
+      </div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:2px">
+        <span class="pill">${sourceBadgeText(p)}</span>
+        <span class="pill mono">${defaultModelLabel(p)}</span>
+        <span class="pill">${Math.round(p.window/1000)}K</span>
+      </div>
+    </div>
+  `).join('');
+  el.querySelectorAll('.preset-card').forEach(c => c.addEventListener('click', () => {
+    curId = c.dataset.id;
+    renderList();
+    renderEditor();
+  }));
+}
+
+function syncGwFormatVisibility() {
+  const fmt = document.getElementById('gwFormat').value;
+  const isAnthropic = fmt === 'anthropic';
+  document.getElementById('gwKeyTypeField').style.display = isAnthropic ? '' : 'none';
+  document.getElementById('gwSlotsSection').style.display = isAnthropic ? '' : 'none';
+}
+
+function renderEditor() {
+  const p = PRESETS.find(x => x.id === curId) || PRESETS[0];
+  document.getElementById('edHeaderTitle').textContent = '编辑预置：' + p.name;
+  document.getElementById('fName').value = p.name;
+  document.getElementById('fCli').value = p.cli;
+
+  const permOpts = PERMS[p.cli] || PERMS.claude;
+  const permSel = document.getElementById('fPerm');
+  permSel.innerHTML = permOpts.map(o => `<option value="${o.v}">${o.l}</option>`).join('');
+  permSel.value = permOpts.some(o => o.v === p.perm) ? p.perm : permOpts[0].v;
+
+  const enModels = p.models.filter(m => m.enabled);
+  const followLabel = p.cli === 'claude' && p.providerSource === 'cc-switch'
+    ? '跟随 cc-switch 配置（不覆盖模型）'
+    : '跟随 CLI / 网关默认';
+  const defSel = document.getElementById('fDefModel');
+  defSel.innerHTML = `<option value="">${followLabel}</option>` +
+    (enModels.length ? enModels : p.models).map(m => `<option value="${m.id}">${m.id}</option>`).join('');
+  defSel.value = p.defaultModel || '';
+
+  document.getElementById('fWinNum').value = p.window;
+  const stdWins = [128000, 200000, 256000, 1000000];
+  document.getElementById('fWinQuick').value = stdWins.includes(p.window) ? String(p.window) : 'custom';
+  document.getElementById('fIsDefault').checked = !!p.isDefault;
+
+  const isClaude = p.cli === 'claude';
+  document.getElementById('claudeProviderCard').hidden = !isClaude;
+  document.getElementById('platformAuthCard').hidden = isClaude;
+  document.getElementById('th1M').style.display = isClaude ? '' : 'none';
+
+  if (isClaude) {
+    const src = p.providerSource === 'custom' ? 'custom' : 'cc-switch';
+    document.querySelectorAll('#fProviderSourceSeg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.src === src));
+    document.getElementById('paneCcSwitch').hidden = src !== 'cc-switch';
+    document.getElementById('paneCustomGw').hidden = src !== 'custom';
+    fillGatewayFields(p.gateway);
+    syncGwFormatVisibility();
+  } else {
+    document.getElementById('platTitle').textContent = p.cli === 'codebuddy' ? 'CodeBuddy CLI 平台 Auth 状态' : 'Antigravity CLI (AGY) 登录状态';
+    document.getElementById('platDesc').textContent = p.cli === 'codebuddy'
+      ? 'CodeBuddy 使用官方平台 OAuth 登录态（凭证存于 ~/.codebuddy/），无需录入网关与 API Key。'
+      : 'AGY 使用平台登录态，按 --project <taskId> 隔离会话，无需录入网关与 API Key。';
+  }
+
+  renderModelTable(p);
+  document.getElementById('saveToast').textContent = '';
+  document.getElementById('probeStatusMsg').textContent = '';
+}
+
+function fillGatewayFields(gw) {
+  document.getElementById('gwFormat').value = gw.format || 'anthropic';
+  document.getElementById('gwKeyType').value = gw.keyType || 'auth_token';
+  document.getElementById('gwBaseUrl').value = gw.baseUrl || '';
+  document.getElementById('gwApiKey').value = gw.apiKey || '';
+  document.getElementById('gwProxy').value = gw.proxyUrl || '';
+  document.getElementById('gwSlotOpus').value = gw.slotOpus || '';
+  document.getElementById('gwSlotSonnet').value = gw.slotSonnet || '';
+  document.getElementById('gwSlotHaiku').value = gw.slotHaiku || '';
+  document.getElementById('gwSlotFable').value = gw.slotFable || '';
+  syncGwFormatVisibility();
+  syncGwJsonFromForm();
+}
+
+function readGatewayFromForm() {
+  const fmt = document.getElementById('gwFormat').value;
+  return {
+    format: fmt,
+    keyType: fmt === 'anthropic' ? document.getElementById('gwKeyType').value : 'auth_token',
+    baseUrl: document.getElementById('gwBaseUrl').value.trim(),
+    apiKey: document.getElementById('gwApiKey').value.trim(),
+    proxyUrl: document.getElementById('gwProxy').value.trim(),
+    slotOpus: fmt === 'anthropic' ? document.getElementById('gwSlotOpus').value.trim() : '',
+    slotSonnet: fmt === 'anthropic' ? document.getElementById('gwSlotSonnet').value.trim() : '',
+    slotHaiku: fmt === 'anthropic' ? document.getElementById('gwSlotHaiku').value.trim() : '',
+    slotFable: fmt === 'anthropic' ? document.getElementById('gwSlotFable').value.trim() : ''
+  };
+}
+
+function syncGwJsonFromForm() {
+  const g = readGatewayFromForm();
+  const obj = {
+    format: g.format,
+    baseUrl: g.baseUrl,
+    apiKey: g.apiKey,
+    ...(g.format === 'anthropic' ? { apiKeyType: g.keyType } : {}),
+    ...(g.proxyUrl ? { proxyUrl: g.proxyUrl } : {}),
+    ...(g.format === 'anthropic' ? {
+      slotModels: {
+        ...(g.slotOpus ? { opus: g.slotOpus } : {}),
+        ...(g.slotSonnet ? { sonnet: g.slotSonnet } : {}),
+        ...(g.slotHaiku ? { haiku: g.slotHaiku } : {}),
+        ...(g.slotFable ? { fable: g.slotFable } : {})
+      }
+    } : {})
+  };
+  document.getElementById('gwJsonText').value = JSON.stringify(obj, null, 2);
+}
+
+function renderModelTable(p) {
+  const isClaude = p.cli === 'claude';
+  const tbody = document.getElementById('modelTbody');
+  tbody.innerHTML = p.models.map((m, i) => {
+    const b = BENCH[m.id] || { win:'200K', cost:'1.0x', arch:80, res:80, code:82, rev:80 };
+    const cell = v => `<span class="score-mini">${v}<span class="bar-bg"><span class="bar-fg ${v>=90?'hi':''}" style="width:${v}%"></span></span></span>`;
+    return `
+      <tr class="${m.enabled ? '' : 'off'}">
+        <td><input type="checkbox" class="m-en" data-i="${i}" ${m.enabled ? 'checked' : ''}></td>
+        <td><input type="radio" name="defMdlRadio" class="m-def" data-id="${m.id}" ${p.defaultModel === m.id ? 'checked' : ''}></td>
+        <td class="mono" style="font-weight:600;color:var(--text-max)">${m.id}</td>
+        <td style="display:${isClaude?'':'none'}"><input type="checkbox" class="m-1m" data-i="${i}" ${m.oneM ? 'checked' : ''}></td>
+        <td class="mono">${b.win} · ${b.cost}</td>
+        <td>${cell(b.arch)}</td>
+        <td>${cell(b.res)}</td>
+        <td>${cell(b.code)}</td>
+        <td>${cell(b.rev)}</td>
+        <td><button type="button" class="btn small m-del" data-i="${i}">×</button></td>
+      </tr>
+    `;
+  }).join('');
+
+  tbody.querySelectorAll('.m-en').forEach(el => el.addEventListener('change', e => {
+    p.models[Number(e.target.dataset.i)].enabled = e.target.checked;
+    renderEditor();
+  }));
+  tbody.querySelectorAll('.m-def').forEach(el => el.addEventListener('change', e => {
+    p.defaultModel = e.target.dataset.id;
+    document.getElementById('fDefModel').value = p.defaultModel;
+  }));
+  tbody.querySelectorAll('.m-1m').forEach(el => el.addEventListener('change', e => {
+    p.models[Number(e.target.dataset.i)].oneM = e.target.checked;
+  }));
+  tbody.querySelectorAll('.m-del').forEach(el => el.addEventListener('click', e => {
+    p.models.splice(Number(e.target.dataset.i), 1);
+    renderEditor();
+  }));
+}
+
+document.getElementById('fCli').addEventListener('change', e => {
+  const p = PRESETS.find(x => x.id === curId);
+  if (!p) return;
+  p.cli = e.target.value;
+  if (p.cli === 'claude' && p.providerSource === 'platform') p.providerSource = 'cc-switch';
+  if (p.cli !== 'claude') p.providerSource = 'platform';
+  renderEditor();
+});
+
+document.getElementById('gwFormat').addEventListener('change', () => {
+  syncGwFormatVisibility();
+  syncGwJsonFromForm();
+});
+
+document.getElementById('fWinQuick').addEventListener('change', e => {
+  if (e.target.value !== 'custom') document.getElementById('fWinNum').value = e.target.value;
+});
+
+document.querySelectorAll('#fProviderSourceSeg .seg-btn').forEach(b => b.addEventListener('click', () => {
+  const p = PRESETS.find(x => x.id === curId);
+  if (!p) return;
+  p.providerSource = b.dataset.src;
+  renderEditor();
+}));
+
+document.getElementById('refreshCcBtn').addEventListener('click', function(){
+  this.textContent = '✓ 已重新读取 ~/.claude/settings.json';
+  setTimeout(() => { this.textContent = '↻ 重新读取'; }, 1600);
+});
+
+document.getElementById('gwTemplateSel').addEventListener('change', e => {
+  const tpl = GW_TEMPLATES[e.target.value];
+  if (tpl) fillGatewayFields(tpl);
+});
+
+document.querySelectorAll('#gwModeSeg .seg-btn').forEach(b => b.addEventListener('click', () => {
+  gwViewMode = b.dataset.m;
+  document.querySelectorAll('#gwModeSeg .seg-btn').forEach(x => x.classList.toggle('active', x.dataset.m === gwViewMode));
+  if (gwViewMode === 'json') syncGwJsonFromForm();
+  else {
+    try {
+      const o = JSON.parse(document.getElementById('gwJsonText').value);
+      fillGatewayFields({
+        format: o.format, keyType: o.apiKeyType, baseUrl: o.baseUrl, apiKey: o.apiKey, proxyUrl: o.proxyUrl,
+        slotOpus: o.slotModels?.opus, slotSonnet: o.slotModels?.sonnet, slotHaiku: o.slotModels?.haiku, slotFable: o.slotModels?.fable
+      });
+    } catch {}
+  }
+  document.getElementById('gwFormView').hidden = gwViewMode !== 'form';
+  document.getElementById('gwJsonView').hidden = gwViewMode !== 'json';
+}));
+
+document.getElementById('pwdToggleBtn').addEventListener('click', function(){
+  const inp = document.getElementById('gwApiKey');
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  this.textContent = show ? '隐藏' : '显示';
+});
+
+document.getElementById('probeBtn').addEventListener('click', () => {
+  const p = PRESETS.find(x => x.id === curId);
+  if (!p) return;
+  const candidates = p.cli === 'claude'
+    ? (p.providerSource === 'cc-switch' ? ['glm-5.0','glm-4.5-air','deepseek-v3.2'] : ['claude-opus-4-6','claude-sonnet-4-6','claude-haiku-4-5'])
+    : p.cli === 'agy' ? ['gemini-3-pro','claude-sonnet-4-6','claude-opus-4-6'] : ['glm-5.0','deepseek-v3.2','claude-sonnet-4-6'];
+  candidates.forEach(id => {
+    if (!p.models.some(m => m.id === id)) p.models.push({ id, enabled:true, oneM: BENCH[id]?.win === '1M' });
+  });
+  renderEditor();
+  document.getElementById('probeStatusMsg').textContent = `✓ 自动探测完成，共 ${p.models.length} 个模型`;
+});
+
+document.getElementById('addManualModelBtn').addEventListener('click', () => {
+  const p = PRESETS.find(x => x.id === curId);
+  if (!p) return;
+  p.models.push({ id:'custom-model-' + (p.models.length + 1), enabled:true, oneM:false });
+  renderEditor();
+});
+
+document.getElementById('savePresetBtn').addEventListener('click', () => {
+  const p = PRESETS.find(x => x.id === curId);
+  if (!p) return;
+  p.name = document.getElementById('fName').value.trim() || p.name;
+  p.perm = document.getElementById('fPerm').value;
+  p.defaultModel = document.getElementById('fDefModel').value;
+  p.window = Number(document.getElementById('fWinNum').value) || 200000;
+  if (p.cli === 'claude' && p.providerSource === 'custom') p.gateway = readGatewayFromForm();
+  const def = document.getElementById('fIsDefault').checked;
+  if (def) PRESETS.forEach(x => x.isDefault = x.id === p.id); else p.isDefault = false;
+  renderList();
+  document.getElementById('saveToast').textContent = '✓ 预置 Agent 已保存';
+});
+
+document.getElementById('addPresetBtn').addEventListener('click', () => {
+  const id = 'p-' + Date.now();
+  PRESETS.push({
+    id, name:'新建 Claude 自定义网关', cli:'claude', perm:'default', window:200000, isDefault:false,
+    providerSource:'custom', gateway:{ ...GW_TEMPLATES.compat }, defaultModel:'glm-5.0',
+    models:[{ id:'glm-5.0', enabled:true, oneM:false }]
+  });
+  curId = id;
+  renderList(); renderEditor();
+});
+
+document.getElementById('dupBtn').addEventListener('click', () => {
+  const p = PRESETS.find(x => x.id === curId);
+  if (!p) return;
+  const copy = JSON.parse(JSON.stringify(p));
+  copy.id = 'p-' + Date.now();
+  copy.name = p.name + ' (副本)';
+  copy.isDefault = false;
+  PRESETS.push(copy);
+  curId = copy.id;
+  renderList(); renderEditor();
+});
+
+document.getElementById('delBtn').addEventListener('click', () => {
+  if (PRESETS.length <= 1) return;
+  PRESETS = PRESETS.filter(x => x.id !== curId);
+  curId = PRESETS[0].id;
+  renderList(); renderEditor();
+});
+
+/* 新建任务弹窗（无折叠，直接显示默认模型与权限） */
+function renderNewTask() {
+  const box = document.getElementById('ntPresetCards');
+  box.innerHTML = PRESETS.map(p => `
+    <div class="nt-agent-item ${p.id === ntSelectedId ? 'active' : ''}" data-id="${p.id}">
+      <div>
+        <div style="font-weight:600;color:var(--text-max)">
+          <span class="cli-dot ${p.cli}" style="margin-right:6px"></span>${p.name}
+          ${p.isDefault ? '<span class="pill ok" style="margin-left:6px">默认</span>' : ''}
+        </div>
+        <div class="hint" style="font-size:11px;margin-top:2px">
+          ${sourceBadgeText(p)} · 默认模型 <span class="mono">${defaultModelLabel(p)}</span> · 窗口 ${Math.round(p.window/1000)}K
+        </div>
+      </div>
+      <span class="pill ${p.id === ntSelectedId ? 'accent' : ''}">${p.id === ntSelectedId ? '已选' : '选择'}</span>
+    </div>
+  `).join('');
+
+  box.querySelectorAll('.nt-agent-item').forEach(el => el.addEventListener('click', () => {
+    ntSelectedId = el.dataset.id;
+    renderNewTask();
+  }));
+
+  const p = PRESETS.find(x => x.id === ntSelectedId) || PRESETS[0];
+  document.getElementById('ntWindowTag').textContent = `生效上下文窗口：${Math.round(p.window/1000)}K tokens`;
+
+  const mSel = document.getElementById('ntDirectModel');
+  const en = p.models.filter(m => m.enabled);
+  const followText = p.cli === 'claude' && p.providerSource === 'cc-switch'
+    ? '跟随 cc-switch 配置'
+    : '跟随 CLI / 网关默认';
+  mSel.innerHTML = `<option value="" ${!p.defaultModel?'selected':''}>${followText}</option>` +
+    (en.length ? en : p.models).map(m => `<option value="${m.id}" ${m.id===p.defaultModel?'selected':''}>${m.id}</option>`).join('');
+
+  const pSel = document.getElementById('ntDirectPerm');
+  pSel.innerHTML = (PERMS[p.cli] || PERMS.claude).map(o => `<option value="${o.v}" ${o.v===p.perm?'selected':''}>${o.l}</option>`).join('');
+}
+
+document.querySelectorAll('#ntIsoSeg .seg-btn').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('#ntIsoSeg .seg-btn').forEach(x => x.classList.remove('active'));
+  b.classList.add('active');
+}));
+
+renderList();
+renderEditor();
+</script>
+</body>
+</html>

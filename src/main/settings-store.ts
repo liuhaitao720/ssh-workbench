@@ -56,10 +56,15 @@ export class AppSettingsStore {
       const parsed: unknown = JSON.parse(readFileSync(this.file, 'utf8'))
       if (typeof parsed === 'object' && parsed !== null) {
         const rec = parsed as Record<string, unknown>
+        // v2.6.1 界面主题三态（窄集——非法值丢弃=缺省不落键，消费点回 'dark'）
+        const uiThemeRaw = rec['uiTheme']
         settings = {
           closeToTray: typeof rec['closeToTray'] === 'boolean' ? rec['closeToTray'] : true,
           launchAtLogin: typeof rec['launchAtLogin'] === 'boolean' ? rec['launchAtLogin'] : false,
           language: rec['language'] === 'en' ? 'en' : 'zh',
+          ...(uiThemeRaw === 'dark' || uiThemeRaw === 'light' || uiThemeRaw === 'system'
+            ? { uiTheme: uiThemeRaw }
+            : {}),
           // v1.2.1 缺省开启（用户要求升级无需手动点按钮；想要手动的人可在设置里关）
           autoUpdate: typeof rec['autoUpdate'] === 'boolean' ? rec['autoUpdate'] : false,
           // v1.4 本地代理随应用启动（缺省不开）
@@ -117,6 +122,15 @@ export class AppSettingsStore {
     // v2.4.0：上下文窗口写前归一（10k–2M，非法回缺省；undefined 视为不改动）
     if (patch.contextWindowTokens !== undefined) {
       next.contextWindowTokens = normalizeContextWindowTokens(patch.contextWindowTokens)
+    }
+    // v2.6.1：uiTheme 写前归一（三态窄集，非法值丢弃——缺省不落键）
+    if (
+      patch.uiTheme !== undefined &&
+      patch.uiTheme !== 'dark' &&
+      patch.uiTheme !== 'light' &&
+      patch.uiTheme !== 'system'
+    ) {
+      delete next.uiTheme
     }
     const tmp = `${this.file}.tmp`
     writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')

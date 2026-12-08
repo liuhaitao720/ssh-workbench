@@ -8,6 +8,7 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import type { ConnectionRecord } from '../../../shared/types'
 import { sidCidOf, useAppStore, subscribeSshData } from '../store'
 import { inTabStripNavigation } from '../hooks/tab-strip-nav'
+import { guardRightClickMouseReporting } from '../hooks/term-right-click'
 import { useI18n } from '../i18n'
 import { dispatchTerminalShortcut } from '../shortcuts'
 import { loadFontSize } from '../font-size'
@@ -159,6 +160,7 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
           // v2.1.3 右键智能动作（Windows Terminal 语义）：无选中=粘贴，有选中=
           // 复制并清选中；Shift+右键=完整菜单（复制/粘贴/全选/清屏）——对齐开发终端
           if (!e.shiftKey) {
+            setCtxMenu(null)
             if (term !== undefined && term.hasSelection()) {
               const sel = term.getSelection()
               if (sel !== '') void window.cwb.clipboardWriteText(sel).catch(() => {})
@@ -432,9 +434,11 @@ function SshTermPane({ cid, active }: { cid: string; active: boolean }) {
       })
       const observer = new ResizeObserver(syncSize)
       observer.observe(host)
+      const disposeRightClickGuard = guardRightClickMouseReporting(host, () => sshTermCache.get(cid))
       return () => {
         off()
         observer.disconnect()
+        disposeRightClickGuard()
         // 台被移除（关台/删连接）才 dispose——换连接只是隐藏，不再销毁
         sshTermCache.get(cid)?.dispose()
         sshTermCache.delete(cid)

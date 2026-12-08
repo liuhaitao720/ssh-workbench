@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
-import type { ProjectRecord, ProviderRegistryState, TaskRecord } from '../../../shared/types'
+import type {
+  PermissionMode,
+  PresetAgentConfig,
+  ProjectRecord,
+  TaskRecord
+} from '../../../shared/types'
 import {
   SIDEBAR_WIDTH_DEFAULT,
   clampSidebarWidth,
@@ -10,6 +15,7 @@ import {
 } from '../store'
 import { APP_VERSION } from '../app-info'
 import { loadDefaultIsolation, persistDefaultIsolation } from '../default-isolation'
+import type { DefaultIsolation } from '../default-isolation'
 import { useEscapeClose } from '../hooks/useEscapeClose'
 import { useI18n } from '../i18n'
 import { ProjectTree } from './ProjectTree'
@@ -545,175 +551,6 @@ function initialsOf(name: string): string {
   return name.replace(/\s+/g, ' ').trim().slice(0, 2)
 }
 
-/** 单任务"跳过权限确认"勾选（v0.3.1）——危险项琥珀色；默认关闭（安全默认） */
-// ── v1.4 新建任务：模型服务选择（折叠行，缺省"跟随默认"零负担） ──────────
-
-/** 任务级 provider/model 选择值（undefined = 跟随默认；modelMode:'auto'=CLI 自主选择） */
-export interface TaskProviderPick {
-  providerId?: string
-  model?: string
-  modelMode?: 'auto'
-}
-
-/** 选择模式派生：auto 显式标记；model 有值（含空串中间态）=固定；否则跟随缺省 */
-function pickMode(pick: TaskProviderPick): 'default' | 'fixed' | 'auto' {
-  if (pick.modelMode === 'auto') return 'auto'
-  if (pick.model !== undefined) return 'fixed'
-  return 'default'
-}
-
-function providerPickLabel(
-  t: ReturnType<typeof useI18n>,
-  pick: TaskProviderPick,
-  providers: ProviderRegistryState
-): string {
-  const label = t('newTask.providerLabel')
-  if (pick.providerId === undefined) {
-    const def = providers.providers.find((p) => p.id === providers.defaultProviderId)
-    const tail =
-      def !== undefined
-        ? t('newTask.providerFollowWith', { name: def.name })
-        : t('newTask.providerFollowNone')
-    return `${label}：${tail}`
-  }
-  const p = providers.providers.find((x) => x.id === pick.providerId)
-  const name = p?.name ?? pick.providerId
-  const mode = pickMode(pick)
-  const tail =
-    mode === 'auto'
-      ? t('common.modelModeAuto')
-      : mode === 'fixed' && pick.model !== undefined && pick.model !== ''
-        ? pick.model
-        : mode === 'fixed'
-          ? t('common.modelModeFixed')
-          : p?.defaultModel !== undefined && p.defaultModel !== ''
-            ? t('newTask.providerModelPlaceholder', { model: p.defaultModel })
-            : t('common.modelModeDefault')
-  return `${label}：${name} · ${tail}`
-}
-
-function ProviderPick({
-  value,
-  onChange
-}: {
-  value: TaskProviderPick
-  onChange: (v: TaskProviderPick) => void
-}) {
-  const t = useI18n()
-  const providers = useAppStore((s) => s.providers)
-  const [expanded, setExpanded] = useState(false)
-  const selected = providers.providers.find((p) => p.id === value.providerId)
-
-  if (!expanded) {
-    return (
-      <button
-        type="button"
-        className="provider-pick"
-        onClick={() => setExpanded(true)}
-        title={t('newTask.providerLabel')}
-      >
-        {providerPickLabel(t, value, providers)}
-      </button>
-    )
-  }
-  return (
-    <div className="provider-pick expanded">
-      <div className="provider-options" role="radiogroup" aria-label={t('newTask.providerLabel')}>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={value.providerId === undefined}
-          className={value.providerId === undefined ? 'on' : ''}
-          onClick={() => onChange({ providerId: undefined, model: undefined })}
-        >
-          {t('newTask.providerFollow')}
-        </button>
-        {providers.providers.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="radio"
-            aria-checked={value.providerId === p.id}
-            className={value.providerId === p.id ? 'on' : ''}
-            onClick={() => onChange({ providerId: p.id, model: undefined })}
-          >
-            {p.name}
-          </button>
-        ))}
-      </div>
-      {value.providerId !== undefined && (
-        <>
-          {/* v1.4 模型三态：跟随缺省 / 固定模型 / CLI 自主选择 */}
-          <div role="radiogroup" aria-label={t('common.modelModeLabel')} className="provider-options">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={pickMode(value) === 'default'}
-              className={pickMode(value) === 'default' ? 'on' : ''}
-              onClick={() => onChange({ providerId: value.providerId, model: undefined, modelMode: undefined })}
-            >
-              {t('common.modelModeDefault')}
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={pickMode(value) === 'fixed'}
-              className={pickMode(value) === 'fixed' ? 'on' : ''}
-              onClick={() => onChange({ ...value, modelMode: undefined, model: '' })}
-            >
-              {t('common.modelModeFixed')}
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={pickMode(value) === 'auto'}
-              className={pickMode(value) === 'auto' ? 'on' : ''}
-              onClick={() => onChange({ providerId: value.providerId, model: undefined, modelMode: 'auto' })}
-            >
-              {t('common.modelModeAuto')}
-            </button>
-          </div>
-          {pickMode(value) === 'fixed' && (
-            <>
-              <input
-                className="provider-model-input"
-                type="text"
-                list="cwb-newtask-models"
-                aria-label={t('newTask.providerModelLabel')}
-                placeholder={
-                  selected?.defaultModel !== undefined && selected.defaultModel !== ''
-                    ? t('newTask.providerModelPlaceholder', { model: selected.defaultModel })
-                    : t('newTask.providerModelPlaceholderNone')
-                }
-                value={value.model ?? ''}
-                onChange={(e) => onChange({ ...value, model: e.target.value.trim() })}
-              />
-              <datalist id="cwb-newtask-models">
-                {(selected?.models ?? []).map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </>
-          )}
-        </>
-      )}
-      <button type="button" className="btn small" onClick={() => setExpanded(false)}>
-        {t('common.close')}
-      </button>
-    </div>
-  )
-}
-
-function SkipPermsCheck({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
-  const t = useI18n()
-  return (
-    <label className="dialog-check dialog-check-danger" title={t('sidebar.skipPermsTitle')}>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-      {t('sidebar.skipPermsLabel')}
-    </label>
-  )
-}
-
 // ── v1.2.2 侧栏图标（内联 SVG，stroke=currentColor 双主题自适配） ──────────
 // 用户指令：简单、显眼、常用风格、易识别。取 Lucide/Feather 线型图标（业界通用形）：
 // Skills=拼图块（沿用"skill=能力模块"的既有心智）；Settings=齿轮（全球通用语义）。
@@ -777,11 +614,10 @@ function AgentPick({
   )
 }
 
-// ── 新建任务对话框（A）：自旧每项目内联 NewTaskForm 迁移，流程不变 ────────
-// git：名称提交 → 三选（worktree/shared/取消——取消=返回名称输入，草稿保留）；
-// 非 git：直接 {isolation:'shared'}。成功即关对话框（createTaskFlow 自动开 tab）。
-// v0.9⑦：三选阶段高亮上次点过的选项（default-isolation.ts 持久化）——纯视觉
-// 预选，不跳过确认（用户指令：记住的是"点过的选项"，非"下次自动执行"）。
+// ── 新建任务对话框（v2.6 单阶段改版，设计 multi-agent-orchestration-v1.html 页2） ──
+// 预置 Agent 卡片直选（模型/权限常驻直显，默认带出预置值）+ Git 隔离段选
+// （取消两阶段：上次选择持久化仅做段选高亮，点「新建任务」直接创建）。
+// 预置列表为空（读取失败/被清空）→ 回退旧形态：AgentPick + 跳过权限勾选。
 
 function NewTaskDialog({
   project,
@@ -794,71 +630,110 @@ function NewTaskDialog({
   onCreated?: () => void
 }) {
   const createTaskFlow = useAppStore((s) => s.createTaskFlow)
+  const openSettings = useAppStore((s) => s.openSettings)
   const t = useI18n()
   const [name, setName] = useState('')
-  /** git 三选阶段待确认的任务名（null=名称输入阶段） */
-  const [pending, setPending] = useState<string | null>(null)
-  /** 单任务"跳过权限确认"（v0.3.1）：默认关（安全默认），两阶段均可勾选 */
-  const [skipPerms, setSkipPerms] = useState(false)
-  /** v1.4 任务级 provider/model（缺省=跟随默认；名称阶段选定，三选阶段沿用） */
-  const [providerPick, setProviderPick] = useState<TaskProviderPick>({})
-  /** P1/P3 任务级 agent CLI（缺省取设置中心默认 agent；旧数据零迁移） */
+  /** 预置档案（null=加载中）；远程项目读 VM ~/.cwb/presets.json */
+  const [presets, setPresets] = useState<PresetAgentConfig[] | null>(null)
+  const [presetId, setPresetId] = useState('')
+  /** 任务级模型（''=跟随 cc-switch / CLI·网关默认；选预置时带出 defaultModel） */
+  const [model, setModel] = useState('')
+  /** 任务级权限模式（预置带出，可改档） */
+  const [perm, setPerm] = useState<PermissionMode>('default')
+  /** 隔离段选（v0.9⑦ 持久化沿用：高亮上次选择，单阶段直接创建） */
+  const [isolation, setIsolation] = useState<DefaultIsolation>(() => loadDefaultIsolation())
+  // 无预置回退态（旧数据零迁移）
   const defaultAgentId = useAppStore((s) => s.uiSettings.defaultAgentId)
   const [agentId, setAgentId] = useState<AgentChoice>(
     defaultAgentId === 'codebuddy' || defaultAgentId === 'agy' ? defaultAgentId : 'claude'
   )
+  const [skipPerms, setSkipPerms] = useState(false)
 
-  // A1：document 级 Escape——旧 overlay onKeyDown 依赖 autoFocus 焦点在弹窗内，
-  // 焦点被点移到对话框空白处后失效；统一走 useEscapeClose
+  // A1：document 级 Escape——统一走 useEscapeClose
   useEscapeClose(onClose)
 
-  const submit = () => {
+  useEffect(() => {
+    let alive = true
+    window.cwb
+      .listPresets(project.connectionId)
+      .then((s) => {
+        if (!alive) return
+        setPresets(s.presets)
+        const def = s.presets.find((p) => p.isDefault === true) ?? s.presets[0]
+        if (def !== undefined) {
+          setPresetId(def.id)
+          setModel(def.defaultModel ?? '')
+          setPerm(def.permissionMode)
+        }
+      })
+      .catch(() => {
+        if (alive) setPresets([])
+      })
+    return () => {
+      alive = false
+    }
+  }, [project.connectionId])
+
+  const selPreset = presets?.find((p) => p.id === presetId)
+  const enabledModels =
+    selPreset !== undefined
+      ? selPreset.models.filter((m) => !(selPreset.disabledModels ?? []).includes(m))
+      : []
+
+  const pickPreset = (p: PresetAgentConfig): void => {
+    setPresetId(p.id)
+    setModel(p.defaultModel ?? '')
+    setPerm(p.permissionMode)
+  }
+
+  const create = (iso: DefaultIsolation): void => {
     const trimmed = name.trim()
     if (!trimmed) return
-    if (project.isGit) {
-      setPending(trimmed) // git → 三选确认
-    } else {
-      onClose()
-      onCreated?.()
+    persistDefaultIsolation(iso) // 记住用户点过的选项（下次段选高亮）
+    onClose()
+    onCreated?.()
+    if (selPreset !== undefined) {
       void createTaskFlow(project.id, trimmed, {
-        isolation: 'shared',
-        ...(agentId === 'claude' ? {} : { agentId }), // 缺省 claude 不入参（旧调用面逐字节不变）
-        ...(skipPerms ? { skipPermissions: true } : {}), // 缺省=关闭（安全默认），false 不入参
-        ...(providerPick.providerId !== undefined ? { providerId: providerPick.providerId } : {}),
-        ...(providerPick.modelMode === 'auto' ? { modelMode: 'auto' as const } : {}),
-        ...(providerPick.modelMode !== 'auto' && providerPick.model !== undefined && providerPick.model !== ''
-          ? { model: providerPick.model }
-          : {})
+        isolation: iso,
+        presetId: selPreset.id,
+        permissionMode: perm,
+        ...(model !== '' ? { model } : {})
       })
-    }
-  }
-
-  const confirmCreate = (isolation: 'worktree' | 'shared') => {
-    persistDefaultIsolation(isolation) // v0.9⑦：记住用户点过的选项（下次三选高亮）
-    const taskName = pending
-    setPending(null)
-    if (taskName !== null) {
-      onClose()
-      onCreated?.()
-      void createTaskFlow(project.id, taskName, {
-        isolation,
+    } else {
+      // 回退态：缺省 claude 不入参（旧调用面逐字节不变）
+      void createTaskFlow(project.id, trimmed, {
+        isolation: iso,
         ...(agentId === 'claude' ? {} : { agentId }),
-        ...(skipPerms ? { skipPermissions: true } : {}),
-        ...(providerPick.providerId !== undefined ? { providerId: providerPick.providerId } : {}),
-        ...(providerPick.modelMode === 'auto' ? { modelMode: 'auto' as const } : {}),
-        ...(providerPick.modelMode !== 'auto' && providerPick.model !== undefined && providerPick.model !== ''
-          ? { model: providerPick.model }
-          : {})
+        ...(skipPerms ? { skipPermissions: true } : {})
       })
     }
   }
 
-  // 三选高亮：上次选择项用 primary 主按钮样式（默认无记录回 worktree，即既有观感）
-  const lastIsolation = loadDefaultIsolation()
+  const permsForCli: ReadonlyArray<{ v: PermissionMode; k: 'perm.default' | 'perm.auto' | 'perm.plan' | 'perm.bypass' | 'perm.bypassShort' }> =
+    selPreset?.cli === 'claude'
+      ? [
+          { v: 'default', k: 'perm.default' },
+          { v: 'auto', k: 'perm.auto' },
+          { v: 'plan', k: 'perm.plan' },
+          { v: 'bypass', k: 'perm.bypass' }
+        ]
+      : selPreset?.cli === 'codebuddy'
+        ? [
+            { v: 'default', k: 'perm.default' },
+            { v: 'bypass', k: 'perm.bypassShort' }
+          ]
+        : selPreset?.cli === 'agy'
+          ? [
+              { v: 'default', k: 'perm.default' },
+              { v: 'bypass', k: 'perm.bypass' }
+            ]
+          : []
+
+  const cliLabel = (cli: PresetAgentConfig['cli']): string =>
+    cli === 'claude' ? 'Claude Code' : cli === 'codebuddy' ? 'CodeBuddy' : 'Antigravity'
 
   return (
-    // 评审 F11：遮罩空白点击 + Escape 关闭（对齐重命名 inline 的 Escape 基线）；
-    // 三选阶段的"取消"按钮语义保留（返回名称输入，草稿不丢），overlay/Escape 才是整体关
+    // 评审 F11：遮罩空白点击 + Escape 关闭
     <div
       className="dialog-overlay"
       onMouseDown={(e) => {
@@ -867,63 +742,190 @@ function NewTaskDialog({
     >
       <div className="dialog" role="dialog" aria-label={t('newTask.aria')}>
         <p className="dialog-title">{t('newTask.title', { project: project.name })}</p>
-        {pending === null ? (
+        <input
+          className="new-task-input"
+          autoFocus
+          placeholder={t('newTask.namePlaceholder')}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') create(project.isGit ? isolation : 'shared')
+          }}
+        />
+        {presets === null ? (
+          <p className="dialog-hint">{t('common.detecting')}</p>
+        ) : presets.length === 0 ? (
           <>
-            <input
-              className="new-task-input"
-              autoFocus
-              placeholder={t('newTask.namePlaceholder')}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') submit()
-              }}
+            <AgentPick
+              value={agentId}
+              onChange={setAgentId}
+              remote={project.connectionId !== undefined && project.connectionId !== ''}
             />
-            <>
-              <AgentPick value={agentId} onChange={setAgentId} remote={project.connectionId !== undefined && project.connectionId !== ''} />
-              {agentId === 'agy' && <p className="dialog-hint">{t('newTask.agyHint')}</p>}
-            </>
-            <SkipPermsCheck checked={skipPerms} onChange={setSkipPerms} />
-            <ProviderPick value={providerPick} onChange={setProviderPick} />
-            <div className="dialog-actions">
-              <button type="button" className="btn primary" onClick={submit}>
-                {t('newTask.create')}
-              </button>
-              <button type="button" className="btn" onClick={onClose}>
-                {t('newTask.cancel')}
-              </button>
-            </div>
+            {agentId === 'agy' && <p className="dialog-hint">{t('newTask.agyHint')}</p>}
+            <label className="dialog-check dialog-check-danger" title={t('sidebar.skipPermsTitle')}>
+              <input type="checkbox" checked={skipPerms} onChange={(e) => setSkipPerms(e.target.checked)} />
+              {t('sidebar.skipPermsLabel')}
+            </label>
           </>
         ) : (
           <>
-            <p className="dialog-hint">{t('newTask.isolationHint')}</p>
-            <>
-              <AgentPick value={agentId} onChange={setAgentId} remote={project.connectionId !== undefined && project.connectionId !== ''} />
-              {agentId === 'agy' && <p className="dialog-hint">{t('newTask.agyHint')}</p>}
-            </>
-            <SkipPermsCheck checked={skipPerms} onChange={setSkipPerms} />
-            <ProviderPick value={providerPick} onChange={setProviderPick} />
-            <div className="dialog-actions">
+            <p className="dialog-hint">
+              {t('newTask.presetLabel')}
               <button
                 type="button"
-                className={lastIsolation === 'worktree' ? 'btn primary' : 'btn'}
-                onClick={() => confirmCreate('worktree')}
+                className="btn-link"
+                onClick={() => {
+                  openSettings('agents')
+                  onClose()
+                }}
               >
-                {t('newTask.worktree')}
+                {t('newTask.managePresets')}
               </button>
-              <button
-                type="button"
-                className={lastIsolation === 'shared' ? 'btn primary' : 'btn'}
-                onClick={() => confirmCreate('shared')}
-              >
-                {t('newTask.shared')}
-              </button>
-              <button type="button" className="btn" onClick={() => setPending(null)}>
-                {t('newTask.cancel')}
-              </button>
+            </p>
+            <div className="nt-presets" data-testid="nt-presets">
+              {presets.map((p) => {
+                const on = p.id === presetId
+                const pEnabled = p.models.filter((m) => !(p.disabledModels ?? []).includes(m))
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={on ? 'nt-agent-item active' : 'nt-agent-item'}
+                    data-testid={`nt-preset-${p.id}`}
+                    aria-pressed={on}
+                    onClick={() => pickPreset(p)}
+                  >
+                    <span className="nt-agent-main">
+                      <span className="nt-agent-name">
+                        <span className="preset-dot" data-cli={p.cli} />
+                        {p.name}
+                        {p.isDefault === true && (
+                          <span className="preset-badge def">{t('newTask.presetBadgeDefault')}</span>
+                        )}
+                      </span>
+                      <span className="nt-agent-meta">
+                        {p.cli === 'claude'
+                          ? p.providerSource === 'cc-switch'
+                            ? t('newTask.presetBadgeCc')
+                            : t('newTask.presetBadgeCustom')
+                          : t('newTask.presetBadgePlatform')}
+                        {' · '}
+                        {cliLabel(p.cli)}
+                        {p.defaultModel !== undefined && p.defaultModel !== '' && (
+                          <>
+                            {' · '}
+                            {p.defaultModel}
+                          </>
+                        )}
+                        {' · '}
+                        {t('newTask.presetWindowTag', { k: Math.round(p.contextWindowTokens / 1000) })}
+                        {pEnabled.length > 0 && pEnabled.length !== p.models.length
+                          ? ` · ${t('preset.colEnable')} ${pEnabled.length}/${p.models.length}`
+                          : ''}
+                      </span>
+                    </span>
+                    <span className={on ? 'nt-pick on' : 'nt-pick'}>
+                      {on ? t('newTask.presetSelected') : t('newTask.presetPick')}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* 模型 / 权限常驻直显（修订点②：取消折叠） */}
+            <div className="nt-direct-bar" data-testid="nt-direct-bar">
+              <div className="nt-direct-row">
+                <label className="nt-direct-label" htmlFor="cwb-nt-model">
+                  {t('newTask.modelLabel')}
+                </label>
+                <div className="nt-direct-control">
+                  <select
+                    id="cwb-nt-model"
+                    className="settings-select"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                  >
+                    <option value="">
+                      {selPreset !== undefined &&
+                      selPreset.cli === 'claude' &&
+                      selPreset.providerSource === 'cc-switch'
+                        ? t('newTask.modelFollowCc')
+                        : t('newTask.modelFollowCli')}
+                    </option>
+                    {enabledModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="nt-direct-hint">{t('newTask.modelHint')}</span>
+                </div>
+              </div>
+              <div className="nt-direct-row">
+                <label className="nt-direct-label" htmlFor="cwb-nt-perm">
+                  {t('newTask.permLabel')}
+                </label>
+                <div className="nt-direct-control">
+                  <select
+                    id="cwb-nt-perm"
+                    className="settings-select"
+                    value={perm}
+                    onChange={(e) => setPerm(e.target.value as PermissionMode)}
+                  >
+                    {permsForCli.map((x) => (
+                      <option key={x.v} value={x.v}>
+                        {t(x.k)}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="nt-direct-hint">{t('newTask.permHint')}</span>
+                </div>
+              </div>
+              {selPreset?.cli === 'agy' && <p className="dialog-hint">{t('newTask.agyHint')}</p>}
             </div>
           </>
         )}
+
+        {/* Git 隔离段选（仅 git 项目；单阶段直接创建） */}
+        {project.isGit && (
+          <div className="nt-iso-block">
+            <p className="nt-iso-label">{t('newTask.isoLabel')}</p>
+            <div className="nt-iso-seg" role="radiogroup" aria-label={t('newTask.isoLabel')} data-testid="nt-iso-seg">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={isolation === 'worktree'}
+                className={isolation === 'worktree' ? 'btn on' : 'btn'}
+                onClick={() => setIsolation('worktree')}
+              >
+                {t('newTask.isoWorktree')}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={isolation === 'shared'}
+                className={isolation === 'shared' ? 'btn on' : 'btn'}
+                onClick={() => setIsolation('shared')}
+              >
+                {t('newTask.isoShared')}
+              </button>
+            </div>
+            <p className="dialog-hint">{t('newTask.isolationHint')}</p>
+          </div>
+        )}
+        <div className="dialog-actions">
+          <button
+            type="button"
+            className="btn primary"
+            data-testid="nt-create"
+            onClick={() => create(project.isGit ? isolation : 'shared')}
+          >
+            {t('newTask.create')}
+          </button>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('newTask.cancel')}
+          </button>
+        </div>
       </div>
     </div>
   )

@@ -109,7 +109,7 @@ function openTab(id: string): void {
 
 describe('外观：主题三选 + 终端跟随', () => {
   it('radio 三选：dataset.theme 与 localStorage("cwb-theme") 联动；system 经 matchMedia 解析', async () => {
-    await renderApp()
+    const api = await renderApp()
     const s = await openSettings()
     // 默认 dark（无存储值回 dark）
     expect((s.getByRole('radio', { name: '深色' }) as HTMLInputElement).checked).toBe(true)
@@ -117,10 +117,13 @@ describe('外观：主题三选 + 终端跟随', () => {
     fireEvent.click(s.getByRole('radio', { name: '浅色' }))
     expect(document.documentElement.dataset.theme).toBe('light')
     expect(window.localStorage.getItem('cwb-theme')).toBe('light')
+    // v2.6.1 同步 main（uiTheme）：原生标题栏/输入法候选框随 nativeTheme 跟随界面主题
+    expect(vi.mocked(api.setAppSettings)).toHaveBeenCalledWith({ uiTheme: 'light' })
 
     fireEvent.click(s.getByRole('radio', { name: '深色' }))
     expect(document.documentElement.dataset.theme).toBe('dark')
     expect(window.localStorage.getItem('cwb-theme')).toBe('dark')
+    expect(vi.mocked(api.setAppSettings)).toHaveBeenCalledWith({ uiTheme: 'dark' })
 
     // 跟随系统：setTheme 内经 matchMedia 解析（mock matches 切换验证两分支）
     const original = window.matchMedia
@@ -816,37 +819,36 @@ describe('启动与窗口', () => {
   })
 })
 
-// ── 新建任务默认隔离（v0.9⑦：persist + 三选预选） ──────────────────────────
+// ── 新建任务默认隔离（v0.9⑦ persist；v2.6 单阶段=段选高亮直接创建） ─────────
 
 describe('新建任务默认隔离', () => {
-  it('git 三选：点「改用共享目录」→ persist("shared") + createTask isolation:shared；下次三选高亮 shared（纯预选不跳确认）', async () => {
+  it('隔离段选「共享项目根目录」→ persist("shared") + createTask isolation:shared；重开段选仍高亮 shared', async () => {
     const api = await renderApp()
     fireEvent.keyDown(window, { key: 'n', ctrlKey: true }) // Ctrl+N 开对话框（当前选中项目）
     const dlg = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dlg).findByTestId('nt-presets') // 预置列表异步拉取完成
     const nameInput = within(dlg).getByPlaceholderText('任务名')
     fireEvent.change(nameInput, { target: { value: '隔离记忆' } })
-    fireEvent.keyDown(nameInput, { key: 'Enter' })
-    // 进入三选阶段——默认（无记录）：worktree 主按钮（既有观感）
-    expect(within(dlg).getByRole('button', { name: /创建隔离分支/ }).className).toContain('primary')
-    fireEvent.click(within(dlg).getByRole('button', { name: '改用共享目录' }))
+    // 默认（无记录）：worktree 段高亮；单阶段无第二次确认
+    expect(within(dlg).getByRole('radio', { name: /独立 Worktree/ }).className).toContain('on')
+    fireEvent.click(within(dlg).getByRole('radio', { name: /共享项目根目录/ }))
+    fireEvent.click(within(dlg).getByTestId('nt-create'))
     await waitFor(() =>
-      expect(api.createTask).toHaveBeenCalledWith('ps2', '隔离记忆', { isolation: 'shared' })
+      expect(api.createTask).toHaveBeenCalledWith('ps2', '隔离记忆', {
+        isolation: 'shared',
+        presetId: 'preset-cc-switch',
+        permissionMode: 'default'
+      })
     )
     expect(window.localStorage.getItem('cwb-default-isolation')).toBe('shared')
 
-    // 重开对话框：名称阶段照旧（不跳过三选），三选阶段 shared 高亮
+    // 重开对话框：仍单阶段直显，段选高亮 shared（persist 沿用）
     fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
     const dlg2 = screen.getByRole('dialog', { name: '新建任务' })
-    const name2 = within(dlg2).getByPlaceholderText('任务名')
-    expect(name2).toBeDefined() // 仍在名称输入阶段——预选≠跳过确认
-    fireEvent.change(name2, { target: { value: '再来一个' } })
-    fireEvent.keyDown(name2, { key: 'Enter' })
-    expect(within(dlg2).getByRole('button', { name: /创建隔离分支/ }).className).not.toContain(
-      'primary'
-    )
-    expect(within(dlg2).getByRole('button', { name: '改用共享目录' }).className).toContain(
-      'primary'
-    )
+    await within(dlg2).findByTestId('nt-presets') // 预置列表异步拉取完成
+    expect(within(dlg2).getByPlaceholderText('任务名')).toBeDefined()
+    expect(within(dlg2).getByRole('radio', { name: /共享项目根目录/ }).className).toContain('on')
+    expect(within(dlg2).getByRole('radio', { name: /独立 Worktree/ }).className).not.toContain('on')
   })
 })
 
@@ -1336,20 +1338,120 @@ describe('v2.5.0 设置中心审查回归（结构修复 / 无障碍 / 交互细
     expect(keyInput.type).toBe('password')
   })
 
-  it('左栏 Agent 摘要同步显示 3 个 agent CLI（Claude Code / CodeBuddy / Antigravity）', async () => {
+  it('左栏 Agent 摘要显示默认预置名（v2.6 预置 Agent 落地；mock 缺省=cc-switch 档案）', async () => {
     await renderApp()
     const s = await openSettings()
-    const navBtn = s.getByRole('button', { name: 'Agent CLI' })
-    expect(navBtn.textContent).toContain('Claude Code')
+    const navBtn = s.getByRole('button', { name: '预置 Agent' })
+    expect(navBtn.textContent).toContain('Claude (跟随 cc-switch)')
+  })
+})
 
-    act(() => {
-      useAppStore.setState({ uiSettings: { defaultAgentId: 'codebuddy' } })
-    })
-    expect(navBtn.textContent).toContain('CodeBuddy')
+// ── v2.6 预置 Agent 节（设计 multi-agent-orchestration-v1.html：双子页签 + 预置编辑器） ──
 
-    act(() => {
-      useAppStore.setState({ uiSettings: { defaultAgentId: 'agy' } })
-    })
-    expect(navBtn.textContent).toContain('Antigravity')
+describe('v2.6 预置 Agent 节', () => {
+  async function openAgents(): Promise<ReturnType<typeof within>> {
+    await renderApp()
+    const s = await openSettings()
+    gotoSection(s, '预置 Agent')
+    // 列表异步拉取完成（mock 默认 cc-switch+codebuddy+agy 三档案）
+    await s.findByTestId('preset-editor')
+    // 选中归一是 presets 加载后的第二轮 effect——等默认档案卡片带 active 再交互
+    await waitFor(() =>
+      expect(s.getByTestId('preset-card-preset-cc-switch').className).toContain('active')
+    )
+    return s
+  }
+
+  it('双子页签默认「预置 Agent 档案」：rail 三卡片、默认徽章、cc-switch 档案默认选中', async () => {
+    const s = await openAgents()
+    expect(s.getByTestId('preset-subtab-profiles').getAttribute('aria-selected')).toBe('true')
+    expect(s.getByTestId('preset-card-preset-cc-switch').className).toContain('active')
+    expect(s.getByTestId('preset-card-preset-codebuddy')).toBeDefined()
+    expect(s.getByTestId('preset-card-preset-agy')).toBeDefined()
+    // 默认徽章
+    expect(within(s.getByTestId('preset-card-preset-cc-switch')).getByText('默认')).toBeDefined()
+    // 左栏摘要=默认预置名（与导航断言互证）
+    expect(s.getByRole('button', { name: '预置 Agent' }).textContent).toContain('Claude (跟随 cc-switch)')
+  })
+
+  it('cc-switch 档案：只读视图展示生效端点与脱敏鉴权形态（不回显密钥明文）；刷新按钮走 readCcSwitchSettings', async () => {
+    const api = await renderApp()
+    const s = await openSettings()
+    gotoSection(s, '预置 Agent')
+    await s.findByTestId('preset-editor')
+    await waitFor(() => expect(api.readCcSwitchSettings).toHaveBeenCalled())
+    const box = s.getByTestId('cc-box')
+    await waitFor(() => expect(box.textContent).toContain('https://api.example-gateway.com/anthropic'))
+    expect(box.textContent).toContain('ANTHROPIC_AUTH_TOKEN')
+    // 凭据红线：只报鉴权形态，不回显 mock 里的明文
+    expect(box.textContent).not.toContain('sk-live-secret')
+    fireEvent.click(within(box).getByRole('button', { name: '↻ 重新读取' }))
+    await waitFor(() => expect(api.readCcSwitchSettings).toHaveBeenCalledTimes(2))
+  })
+
+  it('切「自定义网关」：表单显隐（Base URL/密钥/档位映射）；保存校验空端点报错、填写后 savePreset 落库', async () => {
+    const api = await renderApp()
+    const s = await openSettings()
+    gotoSection(s, '预置 Agent')
+    const editor = await s.findByTestId('preset-editor')
+    // 选中归一是 presets 加载后的第二轮 effect——等默认档案选中再交互
+    await waitFor(() =>
+      expect(s.getByTestId('preset-card-preset-cc-switch').className).toContain('active')
+    )
+    const editor$ = within(editor)
+    // cc-switch → 自定义网关段选
+    fireEvent.click(editor$.getByRole('radio', { name: '自定义网关' }))
+    // 空端点保存 → 就近报错（预设校验）
+    fireEvent.click(editor$.getByTestId('preset-save'))
+    expect(editor$.getByRole('alert').textContent).toContain('API 端点')
+    // 填端点+密钥 → 保存成功（savePreset 被调用；档案卡与摘要刷新）
+    fireEvent.change(editor$.getByPlaceholderText('https://…'), { target: { value: 'https://gw.example.com' } })
+    const keyInput = editor$.getByLabelText(/API Key \/ Token/) as HTMLInputElement
+    expect(keyInput.type).toBe('password')
+    fireEvent.change(keyInput, { target: { value: 'sk-new' } })
+    fireEvent.click(editor$.getByTestId('preset-save'))
+    await waitFor(() => expect(api.savePreset).toHaveBeenCalled())
+    const savedArg = vi.mocked(api.savePreset).mock.calls.at(-1)?.[0] as unknown
+    expect((savedArg as { name?: string })?.name).toBeDefined()
+    await waitFor(() => expect(editor$.getByRole('status').textContent).toContain('已保存'))
+  })
+
+  it('v2.6 探测按钮按模式显隐：cc-switch/CodeBuddy/AGY 显示不可探测说明；Claude 自定义网关显示探测按钮且走草稿通道', async () => {
+    const api = await renderApp()
+    vi.mocked(api.probeProviderModelsDraft).mockResolvedValue({ ok: true, models: ['m-1'] })
+    const s = await openSettings()
+    gotoSection(s, '预置 Agent')
+    const editor = await s.findByTestId('preset-editor')
+    await waitFor(() =>
+      expect(s.getByTestId('preset-card-preset-cc-switch').className).toContain('active')
+    )
+    const editor$ = within(editor)
+    // cc-switch：没有可点的探测按钮，只有不可探测说明（凭据不回传，无密钥可探测）
+    expect(editor$.queryByRole('button', { name: /探测模型/ })).toBeNull()
+    expect(editor$.getByText(/该模式不探测/)).toBeDefined()
+    // CodeBuddy / AGY：模型由 CLI 平台侧维护，同样不探测
+    fireEvent.click(s.getByTestId('preset-card-preset-codebuddy'))
+    await waitFor(() => expect(s.getByTestId('preset-card-preset-codebuddy').className).toContain('active'))
+    expect(editor$.queryByRole('button', { name: /探测模型/ })).toBeNull()
+    expect(editor$.getByText(/该模式不探测/)).toBeDefined()
+    // 回到 claude 档案 → 切自定义网关：按钮回归，探测走草稿 IPC
+    fireEvent.click(s.getByTestId('preset-card-preset-cc-switch'))
+    await waitFor(() => expect(s.getByTestId('preset-card-preset-cc-switch').className).toContain('active'))
+    fireEvent.click(editor$.getByRole('radio', { name: '自定义网关' }))
+    fireEvent.change(editor$.getByPlaceholderText('https://…'), { target: { value: 'https://gw.example.com' } })
+    fireEvent.change(editor$.getByLabelText(/API Key \/ Token/) as HTMLInputElement, { target: { value: 'sk-probe' } })
+    fireEvent.click(editor$.getByRole('button', { name: /探测模型/ }))
+    expect(await editor$.findByText('✓ 自动探测完成，共 1 个模型')).toBeDefined()
+    expect(api.probeProviderModelsDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'https://gw.example.com' }),
+      undefined
+    )
+  })
+
+  it('子页签B「CLI 环境、账号与全局治理」：内嵌既有 AgentSettings（总览 Tab 含窗口 token 数）', async () => {
+    const s = await openAgents()
+    fireEvent.click(s.getByTestId('preset-subtab-env'))
+    expect(s.getByRole('tab', { name: '总览' })).toBeDefined()
+    expect(s.getByLabelText('窗口 token 数')).toBeDefined()
   })
 })

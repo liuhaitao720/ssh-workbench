@@ -13,8 +13,9 @@ import { loadFontFamily } from '../font-family'
 import { loadFontSize } from '../font-size'
 import { useI18n } from '../i18n'
 import { inTabStripNavigation } from '../hooks/tab-strip-nav'
+import { guardRightClickMouseReporting } from '../hooks/term-right-click'
 import { dispatchTerminalShortcut } from '../shortcuts'
-import { terminalThemeFor, type EffectiveTheme } from '../theme'
+import { minimumContrastFor, terminalThemeFor, type EffectiveTheme } from '../theme'
 import { useAppStore } from '../store'
 import { SidebarMenu } from './SidebarMenu'
 
@@ -37,8 +38,11 @@ function currentTerminalTheme(): EffectiveTheme {
 }
 
 function applyTermTheme(term: Terminal, el: HTMLElement): void {
-  const t = terminalThemeFor(currentTerminalTheme())
+  const theme = currentTerminalTheme()
+  const t = terminalThemeFor(theme)
   term.options.theme = t
+  // v2.6.1 浅色下不达标前景色自动调深（含 ANSI/24bit；WebGL 同样生效）
+  term.options.minimumContrastRatio = minimumContrastFor(theme)
   if (t.background !== undefined && t.foreground !== undefined) {
     el.style.setProperty('--cwb-term-bg', t.background)
     el.style.setProperty('--cwb-term-fg', t.foreground)
@@ -187,6 +191,7 @@ export function TermHost(props: TermHostProps): React.JSX.Element {
       window.dispatchEvent(new CustomEvent('cwb-term-font-zoom', { detail: { delta: ev.deltaY < 0 ? 1 : -1 } }))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
+    const disposeRightClickGuard = guardRightClickMouseReporting(el, () => term)
 
     termRef.current = term
     fitRef.current = fit
@@ -200,6 +205,7 @@ export function TermHost(props: TermHostProps): React.JSX.Element {
       window.cancelAnimationFrame(rafId)
       window.removeEventListener('resize', onResize)
       el.removeEventListener('wheel', onWheel)
+      disposeRightClickGuard()
       window.removeEventListener('cwb-term-font-change', onFontSync)
       ro.disconnect()
       term.dispose()
@@ -244,6 +250,7 @@ export function TermHost(props: TermHostProps): React.JSX.Element {
         const term = termRef.current
         // Windows Terminal 习惯：普通右键有选中=复制并清选中，无选中=快速粘贴；Shift+右键=完整菜单
         if (!e.shiftKey) {
+          setCtxMenu(null)
           if (term !== null && term.hasSelection()) {
             const sel = term.getSelection()
             if (sel !== '') void window.cwb.clipboardWriteText(sel).catch(() => {})

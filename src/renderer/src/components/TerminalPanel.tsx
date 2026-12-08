@@ -8,7 +8,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import type { TaskRecord } from '../../../shared/types'
 import { clampFontSize, loadFontSize, persistFontSize } from '../font-size'
 import { isFontFamily, isFontInstalled, loadFontFamily, persistFontFamily } from '../font-family'
-import { terminalThemeFor } from '../theme'
+import { minimumContrastFor, terminalThemeFor } from '../theme'
 import { SidebarMenu } from './SidebarMenu'
 import { GitFrame } from './GitPanel'
 import { SshConsoleView } from './SshConsoleView'
@@ -19,6 +19,7 @@ import { connectionStateOfTask, isTaskInputFrozen, subscribeTaskData, useAppStor
 import { useI18n } from '../i18n'
 import { dispatchTerminalShortcut } from '../shortcuts'
 import { inTabStripNavigation } from '../hooks/tab-strip-nav'
+import { guardRightClickMouseReporting } from '../hooks/term-right-click'
 
 /**
  * 终端面板：每任务一个 xterm Terminal 实例（模块级缓存）。
@@ -44,6 +45,8 @@ const searchAddonCache = new Map<string, SearchAddon>()
 export function applyTermTheme(term: Terminal, theme: EffectiveTheme): void {
   const t = terminalThemeFor(theme)
   term.options.theme = t
+  // v2.6.1 浅色下不达标前景色自动调深（含 ANSI/24bit；WebGL 同样生效）
+  term.options.minimumContrastRatio = minimumContrastFor(theme)
   if (term.element && t.background !== undefined && t.foreground !== undefined) {
     term.element.style.setProperty('--cwb-term-bg', t.background)
     term.element.style.setProperty('--cwb-term-fg', t.foreground)
@@ -396,9 +399,11 @@ function TerminalView({ task, active }: { task: TaskRecord; active: boolean }) {
     // 同行列差换算方向键序列注入（caretSequenceForClick；frozen 沿键入冻结口径）
     let downAt: { x: number; y: number } | null = null
     const onMouseDown = (e: MouseEvent): void => {
+      if (e.button !== 0) return
       downAt = { x: e.clientX, y: e.clientY }
     }
     const onMouseUp = (e: MouseEvent): void => {
+      if (e.button !== 0) return
       const d = downAt
       downAt = null
       if (d === null || Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) return // 拖选
@@ -418,6 +423,7 @@ function TerminalView({ task, active }: { task: TaskRecord; active: boolean }) {
     }
     host.addEventListener('mousedown', onMouseDown)
     host.addEventListener('mouseup', onMouseUp)
+    const disposeRightClickGuard = guardRightClickMouseReporting(host, () => terminal)
 
     const onDataDisposer = terminal.onData((d) => {
       // 5.3=A 断连冻结：连接态非 connected 时键入无效（不排队补发——重连瞬间一口气
@@ -457,6 +463,7 @@ function TerminalView({ task, active }: { task: TaskRecord; active: boolean }) {
       resizeObserver.disconnect()
       host.removeEventListener('mousedown', onMouseDown)
       host.removeEventListener('mouseup', onMouseUp)
+      disposeRightClickGuard()
       onDataDisposer.dispose()
       unsubscribePty()
       ta?.removeEventListener('compositionstart', onCompositionStart)
@@ -554,6 +561,7 @@ function TerminalView({ task, active }: { task: TaskRecord; active: boolean }) {
         // 两条路径都即时 focus 终端：粘贴后 claude TUI 回显，光标自动落在粘贴内容之后
         // （用户需求：粘贴完光标自动定位）。Shift+右键保留完整菜单（全选/清屏等低频项）。
         if (!e.shiftKey) {
+          setCtxMenu(null)
           if (term && term.hasSelection()) {
             const sel = term.getSelection()
             if (sel !== '') void window.cwb.clipboardWriteText(sel).catch(() => {})

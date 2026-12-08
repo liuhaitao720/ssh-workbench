@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import {
   MODEL_WINDOW_TOKENS,
   readObservedModels,
+  readRecentUserTexts,
   readUsageSnapshot,
   readWrittenFiles,
   readWrittenFilesWithTime,
@@ -146,5 +147,29 @@ describe('会话写入追踪（readWrittenFiles）', () => {
     const f = mk(['not-json{{', toolLine('Write', '/p/ok.md')])
     expect(readWrittenFiles(f)).toEqual(['/p/ok.md'])
     expect(readWrittenFiles(join(tmpdir(), `nope-${Date.now()}.jsonl`))).toEqual([])
+  })
+
+  it('agy transcript：提取模型、tool_calls 写入路径（解引号）与 USER_INPUT 原文', () => {
+    const f = mk([
+      JSON.stringify({
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>\n实现 agy 省 token 治理\n</USER_REQUEST>\n<ADDITIONAL_METADATA/>'
+      }),
+      JSON.stringify({
+        type: 'USER_INPUT',
+        content: 'The following is a <SYSTEM_MESSAGE> ignore'
+      }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-08T08:00:00Z',
+        model: 'gemini-4-hydrogen-high',
+        tool_calls: [{ name: 'write_file', args: { Path: JSON.stringify('D:\\proj\\src\\a.ts') } }]
+      })
+    ])
+    expect(readObservedModels(f)).toEqual(['gemini-4-hydrogen-high'])
+    expect(readWrittenFilesWithTime(f)).toEqual([
+      { path: 'D:\\proj\\src\\a.ts', at: Date.parse('2026-12-08T08:00:00Z') }
+    ])
+    expect(readRecentUserTexts(f)).toEqual(['实现 agy 省 token 治理'])
   })
 })

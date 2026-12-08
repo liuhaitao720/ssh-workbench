@@ -109,6 +109,13 @@ const HANDLE = {
   ClipboardWrite: 'cwb:clipboard:write',
   /** v2.2.5 草稿模型探测（新增 provider 用当前输入参数，不落盘） */
   ProvidersProbeDraft: 'cwb:providers:probe-draft',
+  // ── v2.6 预置 Agent（设计 design/multi-agent-orchestration-v1.html v4）──
+  PresetsList: 'cwb:presets:list',
+  PresetsSave: 'cwb:presets:save',
+  PresetsRemove: 'cwb:presets:remove',
+  PresetsCopy: 'cwb:presets:copy',
+  /** cc-switch 模式只读视图（读 ~/.claude/settings.json env 段，不回传密钥明文） */
+  CcSwitchRead: 'cwb:ccswitch:read',
   FilesPickUpload: 'cwb:files:pick-upload',
   FilesReadText: 'cwb:files:read-text',
   FilesWriteText: 'cwb:files:write-text',

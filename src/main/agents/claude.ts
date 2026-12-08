@@ -23,7 +23,11 @@ export const claudeAdapter: AgentAdapter = {
   },
 
   buildArgs(ctx: AgentSpawnArgsCtx): string[] {
-    const opts = { skipPermissions: ctx.skipPermissions, settingsPath: ctx.settingsPath }
+    const opts = {
+      skipPermissions: ctx.skipPermissions,
+      permissionMode: ctx.permissionMode,
+      settingsPath: ctx.settingsPath
+    }
     return ctx.resume === true
       ? buildResumeArgs(ctx.sessionId, ctx.name, opts)
       : buildNewSessionArgs(ctx.sessionId, ctx.name, opts)

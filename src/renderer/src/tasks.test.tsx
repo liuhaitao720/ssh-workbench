@@ -2,7 +2,7 @@ import './test-setup'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App } from './App'
-import { installCwbMock, makeProject, makeTask } from './test-helpers'
+import { installCwbMock, makePreset, makeProject, makeTask } from './test-helpers'
 import { emitTaskData, useAppStore } from './store'
 
 const gitProject = makeProject({ id: 'pg', name: 'GitProj', isGit: true, dir: 'D:\\gitproj' })
@@ -10,6 +10,8 @@ const plainProject = makeProject({ id: 'pn', name: 'PlainProj', isGit: false, di
 const BANNER_TEXT = '共享目录模式——建议 git init 以启用 worktree 隔离'
 
 beforeEach(() => {
+  // 隔离段选缺省（v0.9⑦）落 localStorage——文件内前序用例会 persist，逐用例清零保证独立
+  window.localStorage.clear()
   useAppStore.setState({
     projects: [],
     tasks: [],
@@ -26,7 +28,11 @@ afterEach(cleanup)
 async function renderWithProject(
   project: ReturnType<typeof makeProject>,
   tasks: ReturnType<typeof makeTask>[] = [],
-  providerOpts: { providers?: import('../../shared/types').ProviderConfig[]; defaultProviderId?: string } = {}
+  providerOpts: {
+    providers?: import('../../shared/types').ProviderConfig[]
+    defaultProviderId?: string
+    presets?: import('../../shared/types').PresetAgentConfig[]
+  } = {}
 ) {
   const api = installCwbMock({ projects: [project], tasks, ...providerOpts })
   render(<App />)
@@ -52,61 +58,91 @@ function openProjectMenu(id: string): void {
   fireEvent.click(within(projectNode(id) as HTMLElement).getByRole('button', { name: '项目操作' }))
 }
 
-describe('新建任务流程（S6-A：顶部「＋ 新建任务」按钮 + 对话框）', () => {
-  it('git 项目：弹三选对话框 → 创建隔离分支 → createTask(..., {isolation:"worktree"})，成功自动开 tab 并关对话框', async () => {
+describe('新建任务流程（S6-A：顶部「＋ 新建任务」按钮 + 对话框；v2.6 单阶段 + 预置直选）', () => {
+  it('git 项目：单阶段创建（隔离段选缺省 worktree）→ createTask 带 presetId/permissionMode，成功自动开 tab 并关对话框', async () => {
     const api = await renderWithProject(gitProject)
     fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
     fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'mytask' } })
+    // 隔离段选：默认（无记录）worktree 高亮；单阶段无第二次确认
+    expect(within(dialog).getByRole('radio', { name: /独立 Worktree/ }).className).toContain('on')
     fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
-    fireEvent.click(screen.getByRole('button', { name: /创建隔离分支/ }))
     await waitFor(() =>
-      expect(api.createTask).toHaveBeenCalledWith('pg', 'mytask', { isolation: 'worktree' })
+      expect(api.createTask).toHaveBeenCalledWith('pg', 'mytask', {
+        isolation: 'worktree',
+        presetId: 'preset-cc-switch', // mock 默认预置（isDefault）
+        permissionMode: 'default'
+      })
     )
     expect(await screen.findByRole('tab', { name: /mytask/ })).toBeDefined()
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '新建任务' })).toBeNull())
   })
 
-  it('git 项目：改用共享目录 → createTask(..., {isolation:"shared"})', async () => {
+  it('git 项目：隔离段选切「共享项目根目录」→ createTask(..., {isolation:"shared"})', async () => {
     const api = await renderWithProject(gitProject)
     fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
     fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'sh' } })
+    fireEvent.click(within(dialog).getByRole('radio', { name: /共享项目根目录/ }))
     fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
-    fireEvent.click(screen.getByRole('button', { name: /改用共享目录/ }))
     await waitFor(() =>
-      expect(api.createTask).toHaveBeenCalledWith('pg', 'sh', { isolation: 'shared' })
+      expect(api.createTask).toHaveBeenCalledWith('pg', 'sh', {
+        isolation: 'shared',
+        presetId: 'preset-cc-switch',
+        permissionMode: 'default'
+      })
     )
   })
 
-  it('git 项目：三选「取消」返回名称输入（草稿保留）；名称阶段取消关闭对话框，createTask 不被调用', async () => {
+  it('git 项目：取消关闭对话框且 createTask 不被调用；Enter 直接触发创建（单阶段）', async () => {
     const api = await renderWithProject(gitProject)
     fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
     let dialog = screen.getByRole('dialog', { name: '新建任务' })
-    fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'x' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
-    // 三选阶段取消 → 回名称输入，草稿保留（沿旧 NewTaskForm 语义）
-    fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    dialog = screen.getByRole('dialog', { name: '新建任务' })
-    expect(within(dialog).getByDisplayValue('x')).toBeDefined()
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
+    const nameInput = within(dialog).getByPlaceholderText('任务名')
+    fireEvent.change(nameInput, { target: { value: 'x' } })
+    // 取消 → 关闭，createTask 不调用
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '新建任务' })).toBeNull())
     expect(api.createTask).not.toHaveBeenCalled()
+
+    // 重开：Enter 在名称输入框直接创建（草稿不保留——单阶段无草稿态）
+    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
+    dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
+    fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'enter-go' } })
+    fireEvent.keyDown(within(dialog).getByPlaceholderText('任务名'), { key: 'Enter' })
+    await waitFor(() =>
+      expect(api.createTask).toHaveBeenCalledWith('pg', 'enter-go', {
+        isolation: 'worktree',
+        presetId: 'preset-cc-switch',
+        permissionMode: 'default'
+      })
+    )
   })
 
-  it('非 git 项目：无三选直接 {isolation:"shared"}，且不再显示常驻提示横幅（v0.9.1 移除）', async () => {
+  it('非 git 项目：无隔离段选直接 {isolation:"shared"}，且不再显示常驻提示横幅（v0.9.1 移除）', async () => {
     const api = await renderWithProject(plainProject)
     expect(screen.queryByText(BANNER_TEXT)).toBeNull()
     fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
+    expect(within(dialog).queryByTestId('nt-iso-seg')).toBeNull() // 非 git 不显示隔离段选
     fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'plain' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
     await waitFor(() =>
-      expect(api.createTask).toHaveBeenCalledWith('pn', 'plain', { isolation: 'shared' })
+      expect(api.createTask).toHaveBeenCalledWith('pn', 'plain', {
+        isolation: 'shared',
+        presetId: 'preset-cc-switch',
+        permissionMode: 'default'
+      })
     )
   })
 
@@ -138,9 +174,16 @@ describe('新建任务流程（S6-A：顶部「＋ 新建任务」按钮 + 对�
     expect(screen.getByText('在 “Second” 新建任务')).toBeDefined()
     expect(useAppStore.getState().selectedProjectId).toBe('pb')
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
     fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'm' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
-    await waitFor(() => expect(api.createTask).toHaveBeenCalledWith('pb', 'm', { isolation: 'shared' }))
+    await waitFor(() =>
+      expect(api.createTask).toHaveBeenCalledWith('pb', 'm', {
+        isolation: 'shared',
+        presetId: 'preset-cc-switch',
+        permissionMode: 'default'
+      })
+    )
   })
 })
 
@@ -351,24 +394,26 @@ describe('溢出菜单浮层交互（S6-B）', () => {
 })
 
 describe('单任务跳过权限确认（v0.3.1：--dangerously-skip-permissions）', () => {
-  it('新建勾选 → createTask 带 skipPermissions:true（git 三选流携带）', async () => {
+  it('v2.6 新建对话框：权限直显选「跳过全部确认」→ createTask 带 permissionMode:"bypass"', async () => {
     const api = await renderWithProject(gitProject)
     fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
     fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'sp' } })
-    fireEvent.click(screen.getByRole('checkbox')) // 对话框内唯一 checkbox（安全默认关）
-    fireEvent.click(screen.getByRole('button', { name: '新建任务' }))
-    fireEvent.click(screen.getByRole('button', { name: /创建隔离分支/ }))
+    // 权限模式直显（修订点②）：claude 预置四档，选 bypass 档
+    fireEvent.change(within(dialog).getByLabelText('权限模式'), { target: { value: 'bypass' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
     await waitFor(() =>
       expect(api.createTask).toHaveBeenCalledWith('pg', 'sp', {
         isolation: 'worktree',
-        skipPermissions: true
+        presetId: 'preset-cc-switch',
+        permissionMode: 'bypass'
       })
     )
   })
 
-  it('⋯ 菜单切换单任务开关 → setTaskSkipPermissions(id, on)；⚡ 徽标随状态', async () => {
+  it('v2.6 任务菜单收敛：旧任务 ⚡ 徽标仍显示，但菜单不再有「跳过权限确认」开关项', async () => {
     const flagged = makeTask({
       id: 'tk',
       projectId: 'pg',
@@ -378,25 +423,10 @@ describe('单任务跳过权限确认（v0.3.1：--dangerously-skip-permissions�
     })
     const api = await renderWithProject(gitProject, [flagged])
     expect(taskRow('tk')!.querySelector('.skip-perm-badge')).not.toBeNull()
-
-    // 开 → 关：v2.3.0（确认单 4.26）开关项是 menuitemcheckbox + aria-checked；关闭不二次确认（4.24）
     fireEvent.click(within(taskRow('tk')!).getByRole('button', { name: '任务操作' }))
-    fireEvent.click(
-      screen.getByRole('menuitemcheckbox', { name: /跳过权限确认：开（点击关闭）/, checked: true })
-    )
-    await waitFor(() => expect(api.setTaskSkipPermissions).toHaveBeenCalledWith('tk', false))
-    await waitFor(() => expect(taskRow('tk')!.querySelector('.skip-perm-badge')).toBeNull())
-
-    // 关 → 开：v2.3.0（确认单 4.24）开启是安全姿态变更——先弹 alertdialog 二次确认，点「确认」才落
-    fireEvent.click(within(taskRow('tk')!).getByRole('button', { name: '任务操作' }))
-    fireEvent.click(
-      screen.getByRole('menuitemcheckbox', { name: /跳过权限确认：关（点击开启）/, checked: false })
-    )
-    const confirm = screen.getByRole('alertdialog')
-    expect(api.setTaskSkipPermissions).not.toHaveBeenCalledWith('tk', true) // 未确认前不落
-    fireEvent.click(within(confirm).getByRole('button', { name: '确认' }))
-    await waitFor(() => expect(api.setTaskSkipPermissions).toHaveBeenCalledWith('tk', true))
-    await waitFor(() => expect(taskRow('tk')!.querySelector('.skip-perm-badge')).not.toBeNull()) // ⚡ 徽标随「开」回来
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /跳过权限确认/ })).toBeNull()
+    expect(api.setTaskSkipPermissions).not.toHaveBeenCalled()
   })
 
   it('默认不勾选 → createTask 不带 skipPermissions（安全默认）', async () => {
@@ -404,14 +434,19 @@ describe('单任务跳过权限确认（v0.3.1：--dangerously-skip-permissions�
     fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
     fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'plain' } })
-    fireEvent.click(screen.getByRole('button', { name: '新建任务' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
     await waitFor(() =>
-      expect(api.createTask).toHaveBeenCalledWith('pn', 'plain', { isolation: 'shared' })
+      expect(api.createTask).toHaveBeenCalledWith('pn', 'plain', {
+        isolation: 'shared',
+        presetId: 'preset-cc-switch',
+        permissionMode: 'default'
+      })
     )
   })
 
-  // ── v1.4 任务级模型服务（菜单弹窗 + 徽标 + 新建对话框选择） ──────────────
+  // ── v1.4 任务级模型服务（菜单弹窗 + 徽标；v2.6 新建对话框改预置卡片直选） ──
   const glmProvider = {
     id: 'pv-glm',
     name: 'GLM',
@@ -422,7 +457,77 @@ describe('单任务跳过权限确认（v0.3.1：--dangerously-skip-permissions�
     defaultModel: 'glm-4.6'
   }
 
-  it('v1.4 任务指定 provider → 行内 provider 徽标显示 provider 名', async () => {
+  it('v2.6 新建对话框：预置卡片直选默认带出模型 → createTask 带 presetId/model', async () => {
+    const glmPreset = makePreset({
+      id: 'preset-glm',
+      name: 'GLM 网关',
+      providerSource: 'custom',
+      gateway: { format: 'anthropic', baseUrl: 'https://x/api', apiKey: 'sk' },
+      defaultModel: 'glm-4.6',
+      models: ['glm-4.6', 'glm-4.5-air'],
+      isDefault: true
+    })
+    const api = await renderWithProject(plainProject, [], { presets: [glmPreset] })
+    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
+    const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
+    // isDefault 预置卡片默认选中
+    expect(within(dialog).getByTestId('nt-preset-preset-glm').className).toContain('active')
+    // 模型直显带出预置默认模型（修订点②：取消折叠）
+    expect((within(dialog).getByLabelText('模型') as HTMLSelectElement).value).toBe('glm-4.6')
+    fireEvent.change(within(dialog).getByLabelText('模型'), { target: { value: 'glm-4.5-air' } })
+    fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'via-glm' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
+    await waitFor(() =>
+      expect(api.createTask).toHaveBeenCalledWith('pn', 'via-glm', {
+        isolation: 'shared',
+        presetId: 'preset-glm',
+        permissionMode: 'default',
+        model: 'glm-4.5-air'
+      })
+    )
+  })
+
+  it('v2.6 新建对话框：切换预置卡片 → 模型/权限默认带出（codebuddy 权限档收窄两档）', async () => {
+    const glmPreset = makePreset({
+      id: 'preset-glm',
+      name: 'GLM 网关',
+      defaultModel: 'glm-4.6',
+      models: ['glm-4.6'],
+      isDefault: true
+    })
+    const cbPreset = makePreset({
+      id: 'preset-cb',
+      name: 'CB 主力',
+      cli: 'codebuddy',
+      permissionMode: 'bypass',
+      models: []
+    })
+    const api = await renderWithProject(plainProject, [], { presets: [glmPreset, cbPreset] })
+    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
+    const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
+    expect(within(dialog).getByTestId('nt-preset-preset-glm').className).toContain('active')
+    expect((within(dialog).getByLabelText('模型') as HTMLSelectElement).value).toBe('glm-4.6')
+    // 切 CB 卡片：权限带出 bypass，模型带出清空（无 defaultModel → 跟随档）
+    fireEvent.click(within(dialog).getByTestId('nt-preset-preset-cb'))
+    expect((within(dialog).getByLabelText('权限模式') as HTMLSelectElement).value).toBe('bypass')
+    expect(within(dialog).getByLabelText('权限模式').textContent).not.toContain('Plan')
+    expect((within(dialog).getByLabelText('模型') as HTMLSelectElement).value).toBe('')
+    fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'cb-go' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
+    await waitFor(() =>
+      expect(api.createTask).toHaveBeenCalledWith('pn', 'cb-go', {
+        isolation: 'shared',
+        presetId: 'preset-cb',
+        permissionMode: 'bypass'
+      })
+    )
+  })
+
+  it('v1.4 任务指定 provider → 行内 provider 徽标显示 provider 名（v2.6：菜单入口已移除，徽标保留展示旧数据）', async () => {
     await renderWithProject(
       gitProject,
       [makeTask({ id: 'tp', projectId: 'pg', name: 'prov-task', providerId: 'pv-glm' })],
@@ -434,103 +539,6 @@ describe('单任务跳过权限确认（v0.3.1：--dangerously-skip-permissions�
     })
   })
 
-  it('v1.4 ⋯ 菜单「模型服务…」弹窗：选 provider+填模型 → setTaskProvider(id, {providerId, model})', async () => {
-    const api = await renderWithProject(
-      gitProject,
-      [makeTask({ id: 'tp', projectId: 'pg', name: 'prov-task', status: 'stopped' })],
-      { providers: [glmProvider] }
-    )
-    await vi.waitFor(() => expect(useAppStore.getState().providers.providers).toHaveLength(1))
-
-    fireEvent.click(within(taskRow('tp')!).getByRole('button', { name: '任务操作' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '模型服务…' }))
-    const dlg = screen.getByRole('dialog', { name: '任务模型服务' })
-
-    // 跟随默认（当前态）→ 选 GLM pill → 三态出现 → 固定模型 → 输入出现并填入
-    fireEvent.click(within(dlg).getByRole('radio', { name: 'GLM' }))
-    fireEvent.click(within(dlg).getByRole('radio', { name: '固定模型' }))
-    fireEvent.change(within(dlg).getByLabelText('模型'), { target: { value: 'glm-4.5-air' } })
-    fireEvent.click(within(dlg).getByRole('button', { name: '保存' }))
-    await waitFor(() =>
-      expect(api.setTaskProvider).toHaveBeenCalledWith('tp', {
-        providerId: 'pv-glm',
-        model: 'glm-4.5-air',
-        modelMode: ''
-      })
-    )
-  })
-
-  it('v1.4 任务模型三态：CLI 自主选择 → setTaskProvider modelMode:auto（模型输入隐藏）', async () => {
-    const api = await renderWithProject(
-      gitProject,
-      [makeTask({ id: 'tp', projectId: 'pg', name: 'prov-task', status: 'stopped' })],
-      { providers: [glmProvider] }
-    )
-    await vi.waitFor(() => expect(useAppStore.getState().providers.providers).toHaveLength(1))
-
-    fireEvent.click(within(taskRow('tp')!).getByRole('button', { name: '任务操作' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '模型服务…' }))
-    const dlg = screen.getByRole('dialog', { name: '任务模型服务' })
-
-    fireEvent.click(within(dlg).getByRole('radio', { name: 'GLM' }))
-    fireEvent.click(within(dlg).getByRole('radio', { name: 'CLI 自主选择' }))
-    expect(within(dlg).queryByLabelText('模型')).toBeNull() // auto 无需固定模型输入
-    fireEvent.click(within(dlg).getByRole('button', { name: '保存' }))
-    await waitFor(() =>
-      expect(api.setTaskProvider).toHaveBeenCalledWith('tp', {
-        providerId: 'pv-glm',
-        model: '',
-        modelMode: 'auto'
-      })
-    )
-  })
-
-  it('v1.4 新建对话框：折叠行缺省"跟随默认"；展开选 provider+模型 → createTask 带 providerId/model', async () => {
-    const api = await renderWithProject(plainProject, [], { providers: [glmProvider], defaultProviderId: 'pv-glm' })
-    await vi.waitFor(() => expect(useAppStore.getState().providers.providers).toHaveLength(1))
-
-    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
-    const dialog = screen.getByRole('dialog', { name: '新建任务' })
-    // 折叠态：一行按钮显示"跟随默认（未配置 providers 时）或（GLM）"
-    const pickBtn = within(dialog).getByRole('button', { name: /^模型服务：/ })
-    expect(pickBtn.textContent).toMatch(/跟随默认/)
-
-    fireEvent.click(pickBtn)
-    fireEvent.click(within(dialog).getByRole('radio', { name: 'GLM' }))
-    fireEvent.click(within(dialog).getByRole('radio', { name: '固定模型' }))
-    fireEvent.change(within(dialog).getByLabelText('模型'), { target: { value: 'glm-4.6' } })
-    fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'via-glm' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
-    await waitFor(() =>
-      expect(api.createTask).toHaveBeenCalledWith('pn', 'via-glm', {
-        isolation: 'shared',
-        providerId: 'pv-glm',
-        model: 'glm-4.6'
-      })
-    )
-  })
-
-  it('v1.4 新建对话框：CLI 自主选择 → createTask 带 modelMode:auto（无 model）', async () => {
-    const api = await renderWithProject(plainProject, [], { providers: [glmProvider], defaultProviderId: 'pv-glm' })
-    await vi.waitFor(() => expect(useAppStore.getState().providers.providers).toHaveLength(1))
-
-    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
-    const dialog = screen.getByRole('dialog', { name: '新建任务' })
-    fireEvent.click(within(dialog).getByRole('button', { name: /^模型服务：/ }))
-    fireEvent.click(within(dialog).getByRole('radio', { name: 'GLM' }))
-    fireEvent.click(within(dialog).getByRole('radio', { name: 'CLI 自主选择' }))
-    fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'auto-pick' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
-    await waitFor(() =>
-      expect(api.createTask).toHaveBeenCalledWith('pn', 'auto-pick', {
-        isolation: 'shared',
-        providerId: 'pv-glm',
-        modelMode: 'auto'
-      })
-    )
-  })
 })
 
 describe('v0.3.2 状态跟踪（三态 + 运行时长）', () => {

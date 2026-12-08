@@ -6,6 +6,7 @@ import {
   PtyManager,
   buildClaudeEnv,
   buildNewSessionArgs,
+  permissionModeArgs,
   buildResumeArgs,
   pickClaudePaths,
   resolveClaudeCommand,
@@ -104,6 +105,31 @@ describe('args builder（精确数组，结构性互斥）', () => {
     expect(buildResumeArgs('U', 'n', { skipPermissions: true })).toEqual(['--resume', 'U', '-n', 'n', FLAG])
     expect(buildResumeArgs('U', 'n', { skipPermissions: false })).toEqual(['--resume', 'U', '-n', 'n'])
     expect(buildResumeArgs('U', 'n')).toEqual(['--resume', 'U', '-n', 'n'])
+  })
+
+  it('v2.6 permissionModeArgs：四档映射；permissionMode 优先于旧 skipPermissions flag（不双发）', () => {
+    const FLAG = '--dangerously-skip-permissions'
+    // 纯函数四档
+    expect(permissionModeArgs(undefined)).toEqual([])
+    expect(permissionModeArgs('default')).toEqual([])
+    expect(permissionModeArgs('bypass')).toEqual([FLAG])
+    expect(permissionModeArgs('auto')).toEqual(['--permission-mode', 'auto'])
+    expect(permissionModeArgs('plan')).toEqual(['--permission-mode', 'plan'])
+    // builder 透传：default 无参数、plan 注入 --permission-mode
+    expect(buildNewSessionArgs('U', 'n', { permissionMode: 'default' })).toEqual(['--session-id', 'U', '-n', 'n'])
+    expect(buildNewSessionArgs('U', 'n', { permissionMode: 'plan' })).toEqual([
+      '--session-id', 'U', '-n', 'n', '--permission-mode', 'plan'
+    ])
+    expect(buildNewSessionArgs('U', 'n', { permissionMode: 'bypass' })).toEqual(['--session-id', 'U', '-n', 'n', FLAG])
+    expect(buildResumeArgs('U', 'n', { permissionMode: 'auto' })).toEqual(['--resume', 'U', '-n', 'n', '--permission-mode', 'auto'])
+    // 同给时 mode 优先：旧 skipPermissions flag 不再附加
+    expect(buildNewSessionArgs('U', 'n', { permissionMode: 'plan', skipPermissions: true })).toEqual([
+      '--session-id', 'U', '-n', 'n', '--permission-mode', 'plan'
+    ])
+    // 未给 permissionMode 时旧 flag 行为不变（逐字节兼容既有调用面）
+    expect(buildNewSessionArgs('U', 'n', { permissionMode: undefined, skipPermissions: true })).toEqual([
+      '--session-id', 'U', '-n', 'n', FLAG
+    ])
   })
 
   it('v3.2 settingsPath：两 builder 均附 ["--settings", path]（缺省不附——e2e 直连路径行为不变）', () => {

@@ -78,6 +78,8 @@ const EMPTY: PersistedState = {
 export interface GovernorThresholds {
   /** 自动压缩：占用 ≥ 窗口 × 此比例 */
   compactRatio: number
+  /** 原生自带压缩 CLI（autoCompact=true）的高水位交接兜底比例 */
+  highWaterRatio: number
   /** 两次压缩最小间隔（毫秒） */
   compactCooldownMs: number
   /** 交接：压缩后 token > 基线 × 此倍率 */
@@ -94,6 +96,7 @@ export interface GovernorThresholds {
 
 export const DEFAULT_THRESHOLDS: GovernorThresholds = {
   compactRatio: 0.75,
+  highWaterRatio: 0.85,
   compactCooldownMs: 5 * 60_000,
   handoffRatio: 2.0,
   minWindowRatio: 0.4,
@@ -110,7 +113,9 @@ export interface GovernorDeps {
   write: (taskId: string, data: string) => void
   /** 压缩指令（按任务 agent 适配器生成） */
   compactCommand: (instruction: string, taskId: string) => string
-  thresholds?: GovernorThresholds
+  /** CLI 是否自带自动压缩（true 时跳过 75% 自动注入 /compact，避免双重触发与击穿缓存） */
+  autoCompact?: (taskId: string) => boolean
+  thresholds?: Partial<GovernorThresholds>
   /** 当前窗口 token 数（v2.4.0 由应用设置提供；读数即时生效，缺省 200k） */
   windowTokens?: () => number | undefined
   /**
@@ -235,6 +240,7 @@ export class TokenGovernor {
     if (key !== undefined && key !== '') st.lastSampleKey = key
     const decision: GovernorDecision = {}
     const window = this.window(windowTokens)
+    const nativeAuto = this.deps.autoCompact?.(taskId) === true
     const inGrace = now < st.resumeGraceUntil
     const overThreshold = tokens / window >= this.cfg.compactRatio
     // 连续注入防护：上一条 /compact 可能只是被写进输入框而未被 CLI 消费，
@@ -262,6 +268,7 @@ export class TokenGovernor {
     }
     if (duplicate) {
       if (
+        !nativeAuto &&
         !inGrace &&
         !awaitingCompact &&
         overThreshold &&
@@ -298,9 +305,11 @@ export class TokenGovernor {
     }
     st.lastTokens = tokens
 
-    // 自动压缩：占用超阈值且过冷却、未在静默期，且任务空闲（忙时不注入，防键入排队）
+    // 自动压缩：占用超阈值且过冷却、未在静默期，且任务空闲（忙时不注入，防键入排队）。
+    // 原生自带自动压缩的 CLI（autoCompact=true，如 agy/codebuddy）跳过自动 PTY 注入，防双重压缩与击穿前缀缓存。
     const canInject = !overThreshold || (this.deps.canInject?.(taskId) ?? true)
     if (
+      !nativeAuto &&
       overThreshold &&
       !inGrace &&
       !awaitingCompact &&
@@ -317,7 +326,7 @@ export class TokenGovernor {
       // 触发压缩的本轮请求不作为「常规请求」进基线（否则基线被高占用样本污染）
       if (addedSample) st.samples = samplesBefore
       decision.compacted = true
-    } else if (overThreshold && !canInject && addedSample) {
+    } else if (!nativeAuto && overThreshold && !canInject && addedSample) {
       // 忙碌期延后注入：高占用样本同样不进基线，待空闲时立即注入
       st.samples = samplesBefore
     }
@@ -327,10 +336,10 @@ export class TokenGovernor {
         ? st.samples.reduce((a, b) => a + b, 0) / st.samples.length
         : 0
 
-    // 交接判定：压缩后新请求仍明显高于基线，连续 N 个 → 建议交接。
-    // 用当前请求 token 判定（不是压缩那一刻的陈旧快照）；触发后冷却并清零计数，
-    // 冷却结束需再累计 N 个新请求才再次提示——实现「节流 10 分钟」而非「每任务一次」。
-    if (st.postCompactTokens !== null && now >= st.suppressedUntil) {
+    // 交接判定：压缩后新请求仍明显高于基线，连续 N 个 → 建议交接；
+    // 原生自带压缩 CLI 若未观测到压缩回落但持续处于 ≥85% 高水位，同样计入交接建议。
+    const highWaterReached = nativeAuto && tokens / window >= this.cfg.highWaterRatio
+    if ((st.postCompactTokens !== null || highWaterReached) && now >= st.suppressedUntil) {
       const ratio = baseline > 0 ? tokens / baseline : 0
       const stillHigh = ratio > this.cfg.handoffRatio && tokens / window > this.cfg.minWindowRatio
       st.highAfterCompact = stillHigh ? st.highAfterCompact + 1 : 0

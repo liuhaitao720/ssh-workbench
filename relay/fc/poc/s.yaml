@@ -1,0 +1,37 @@
+edition: 3.0.0
+name: cwb-relay-poc
+access: "default"
+
+resources:
+  cwb_relay:
+    component: fc3
+    props:
+      region: cn-hangzhou
+      functionName: cwb-relay-poc
+      description: "SSH Workbench 手机应答 FC 中转通道 PoC（F0）"
+      runtime: custom.debian10
+      handler: index.handler
+      code: ./dist
+      cpu: 0.05
+      memorySize: 128
+      timeout: 86400
+      instanceConcurrency: 20
+      customRuntimeConfig:
+        port: 9000
+        command:
+          - node
+          - index.js
+      environmentVariables:
+        PATH: /opt/nodejs20/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        CWB_PAGE_ORIGIN: https://liuhaitao720.github.io
+        # 部署前请填入 32 字节随机 base64url 密钥（可用 build.mjs 或 openssl rand -base64 32 生成）：
+        CWB_RELAY_SECRET: ${env('CWB_RELAY_SECRET', '')}
+      triggers:
+        - triggerName: httpTrigger
+          triggerType: http
+          triggerConfig:
+            authType: anonymous
+            methods:
+              - GET
+              - POST
+              - OPTIONS

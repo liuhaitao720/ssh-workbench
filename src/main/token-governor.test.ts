@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PersistedState } from './token-governor'
 import { DEFAULT_THRESHOLDS, TokenGovernor, type GovernorDecision } from './token-governor'
+import { effectiveContextWindowOf } from '../shared/context-window'
 import { InputDraftTracker } from './input-draft'
 
 interface Harness {
@@ -15,7 +16,8 @@ interface Harness {
 const harness = (
   thresholds?: Partial<typeof DEFAULT_THRESHOLDS>,
   windowTokens?: () => number | undefined,
-  canInject?: (taskId: string) => boolean
+  canInject?: (taskId: string) => boolean,
+  autoCompact?: (taskId: string) => boolean
 ): Harness => {
   let now = 1_000_000
   const store: Record<string, PersistedState> = {}
@@ -29,6 +31,7 @@ const harness = (
     },
     write: (taskId, data) => writes.push({ taskId, data }),
     compactCommand: (s) => `/compact ${s}\r`,
+    autoCompact,
     thresholds: thresholds === undefined ? undefined : { ...DEFAULT_THRESHOLDS, ...thresholds },
     windowTokens,
     canInject
@@ -347,5 +350,30 @@ describe('T1 TokenGovernor', () => {
     h.setNow(h.getNow() + 30 * 60_000 + 1_000)
     expect(h.gov.observe('t1', snap(90_000, 90_000, 's6')).handoff).toBeUndefined()
     expect(h.gov.observe('t1', snap(90_000, 90_000, 's7')).handoff?.reason).toBe('still-high')
+  })
+
+  it('autoCompact=true（agy/codebuddy）：75% 不盲注 PTY /compact；持续 ≥85% 高水位直接触发交接建议', () => {
+    const h = harness(undefined, () => 1_000_000, undefined, () => true)
+    for (let i = 0; i < 5; i++) {
+      h.gov.observe('t-agy', snap(100_000 + i * 20_000, 2_000, `step-${i}`))
+    }
+    // 达到 78%（780k / 1M）：跳过 PTY /compact 注入，保护前缀缓存与无 hook 确认框
+    expect(h.gov.observe('t-agy', snap(780_000, 2_500, 'step-78')).compacted).toBeUndefined()
+    expect(h.writes).toHaveLength(0)
+
+    // 持续达到 ≥85% 高水位且远高于基线：连续 2 个采样后提示交接
+    expect(h.gov.observe('t-agy', snap(860_000, 2_500, 'step-86a')).handoff).toBeUndefined()
+    const d = h.gov.observe('t-agy', snap(870_000, 2_500, 'step-86b'))
+    expect(d.handoff).toMatchObject({ taskId: 't-agy', reason: 'still-high' })
+    expect(h.writes).toHaveLength(0)
+  })
+
+  it('effectiveContextWindowOf：任务级预置优先；agy 缺省 1M，claude/codebuddy 缺省跟全局 200k', () => {
+    expect(effectiveContextWindowOf({ agentId: 'agy' }, 200_000)).toBe(1_000_000)
+    expect(effectiveContextWindowOf({ agentId: 'agy', contextWindowTokens: 500_000 }, 200_000)).toBe(
+      500_000
+    )
+    expect(effectiveContextWindowOf({ agentId: 'claude' }, undefined)).toBe(200_000)
+    expect(effectiveContextWindowOf({ agentId: 'claude' }, 300_000)).toBe(300_000)
   })
 })

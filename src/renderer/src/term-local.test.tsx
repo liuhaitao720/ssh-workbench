@@ -176,6 +176,32 @@ describe('第 2 步 W1 本机终端（确认单 2.1–2.6）', () => {
     await waitFor(() => expect(api.termLocalWrite).toHaveBeenCalledWith('tl-mock', 'menu-paste'))
   })
 
+  it('鼠标上报开启时右键不穿透到 xterm 鼠标上报，contextmenu 仅粘贴一次', async () => {
+    const api = installCwbMock({ projects: [pLocal], tasks: [tLocal] })
+    await openLocalViaCapsule(api)
+    const host = document.querySelector('.term-local-host .term-host') as HTMLElement
+    const xtermEl = host.querySelector('.xterm') as HTMLElement
+    const emitData = vi.mocked(api.onTermLocalData).mock.calls[0]?.[0]
+    expect(emitData).toBeDefined()
+    act(() => emitData!({ id: 'tl-mock', data: '\x1b[?1000h\x1b[?1006h\x1b[?2004h' }))
+    await new Promise((r) => setTimeout(r, 30))
+
+    let bubbleRightDown = 0
+    xtermEl.addEventListener('mousedown', (ev) => {
+      if (ev.button === 2) bubbleRightDown++
+    })
+    fireEvent.mouseDown(xtermEl, { button: 2 })
+    expect(bubbleRightDown).toBe(0)
+
+    vi.mocked(api.termLocalWrite).mockClear()
+    vi.mocked(api.clipboardReadText).mockResolvedValue('local-once')
+    fireEvent.contextMenu(host)
+    await waitFor(() =>
+      expect(api.termLocalWrite).toHaveBeenCalledWith('tl-mock', '\x1b[200~local-once\x1b[201~')
+    )
+    expect(api.termLocalWrite).toHaveBeenCalledTimes(1)
+  })
+
   it('显示区域随容器/窗口铺满变化：term-local-host 继承 100% 宽高且 window resize 触发 fit 同步', async () => {
     const css = readFileSync(resolve(process.cwd(), 'src/renderer/src/styles.css'), 'utf8')
     expect(css).toContain('.term-local-host{width:100%;height:100%;')

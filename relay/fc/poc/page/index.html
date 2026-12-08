@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://*.fcapp.run; form-action 'none'">
+<title>SSH Workbench · 手机答复（F0 PoC）</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f5f6f8; --card:#fff; --fg:#1b1f24; --muted:#6b7280;
+          --line:#e5e7eb; --accent:#2563eb; --danger:#dc2626; --ok:#059669; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1115; --card:#171a21; --fg:#e6e8eb; --muted:#9aa1ab; --line:#2a2f39; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:12px 12px calc(28px + env(safe-area-inset-bottom)); background:var(--bg);
+         color:var(--fg); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif; }
+  header { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:4px 2px 10px; }
+  header .title { font-size:18px; font-weight:600; }
+  header .count { font-size:13px; color:var(--muted); }
+  .diag { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px;
+          margin-bottom:12px; font-size:12px; color:var(--muted); line-height:1.6; word-break:break-all; }
+  .diag .ok { color:var(--ok); font-weight:600; }
+  .diag .bad { color:var(--danger); font-weight:600; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .card .top { display:flex; justify-content:space-between; gap:8px; align-items:center; margin-bottom:8px; }
+  .card .task { font-weight:600; font-size:15px; }
+  .badge { font-size:12px; padding:2px 8px; border-radius:999px; background:rgba(37,99,235,.12); color:var(--accent); }
+  .q { margin:8px 0 12px; font-size:15px; white-space:pre-wrap; word-break:break-word; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  button { font:inherit; cursor:pointer; border-radius:10px; padding:10px 16px; border:1px solid var(--line);
+           background:transparent; color:var(--fg); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--danger); border-color:rgba(220,38,38,.4); }
+  button.ghost { color:var(--muted); }
+  button:disabled { opacity:.5; cursor:default; }
+  .hint { color:var(--muted); font-size:14px; text-align:center; padding:24px 0; }
+  .toast { position:fixed; left:50%; top:18px; transform:translateX(-50%); background:#111; color:#fff;
+           padding:8px 14px; border-radius:10px; font-size:14px; opacity:.95; z-index:9; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">等待答复（PoC）</div>
+  <div class="count" id="count"></div>
+</header>
+<section class="diag" id="diag">初始化检测中…</section>
+<main id="list"><div class="hint">加载中…</div></main>
+<script>
+(function () {
+  var SHELL_VERSION = 1;
+  var RELAY_RE = /^[a-z0-9][a-z0-9-]*\.[a-z0-9-]+\.fcapp\.run$/;
+  var TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
+
+  var diagEl = document.getElementById('diag');
+  var listEl = document.getElementById('list');
+  var countEl = document.getElementById('count');
+
+  var params = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+  var relayHost = params.get('r') || '';
+  var token = params.get('t') || '';
+
+  var firstRtt = null;
+  var lastRtt = null;
+  var lastStatus = 'init';
+  var instanceIds = Object.create(null);
+  var pollCount = 0;
+  var stopped = false;
+  var timer = null;
+  var lastSig = '';
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function toast(msg) {
+    var t = el('div', 'toast', msg);
+    document.body.appendChild(t);
+    setTimeout(function () { t.remove(); }, 2200);
+  }
+
+  function renderDiag() {
+    diagEl.textContent = '';
+    var instList = Object.keys(instanceIds);
+    var line1 = el('div', '', '壳版本: v' + SHELL_VERSION + ' · 中转: ' + (relayHost || '(缺失)'));
+    var line2 = el(
+      'div',
+      lastStatus === '200' ? 'ok' : (lastStatus === 'init' ? '' : 'bad'),
+      '状态: ' + lastStatus +
+      ' · 轮询: ' + pollCount +
+      (firstRtt !== null ? ' · 首包: ' + firstRtt + 'ms' : '') +
+      (lastRtt !== null ? ' · 最近: ' + lastRtt + 'ms' : '') +
+      (instList.length ? ' · 实例: ' + instList.join(',') : '')
+    );
+    diagEl.appendChild(line1);
+    diagEl.appendChild(line2);
+  }
+
+  if (!RELAY_RE.test(relayHost) || relayHost.length > 128 || !TOKEN_RE.test(token)) {
+    lastStatus = '链接片段校验失败（请确认 #r=*.fcapp.run&t=<token> 完整）';
+    renderDiag();
+    listEl.textContent = '';
+    listEl.appendChild(el('div', 'hint', '链接无效或不完整，请从推送消息重新打开。'));
+    return;
+  }
+
+  var apiBase = 'https://' + relayHost;
+
+  function api(path, body) {
+    var t0 = Date.now();
+    var init = body === undefined
+      ? { method: 'GET', mode: 'cors', credentials: 'omit' }
+      : {
+          method: 'POST',
+          mode: 'cors',
+          credentials: 'omit',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body)
+        };
+    return fetch(apiBase + path, init).then(function (r) {
+      var rtt = Date.now() - t0;
+      if (firstRtt === null) firstRtt = rtt;
+      lastRtt = rtt;
+      var inst = r.headers.get('x-cwb-instance');
+      if (inst) instanceIds[inst] = true;
+      return r.text().then(function (txt) {
+        var data = {};
+        try { data = txt ? JSON.parse(txt) : {}; } catch (_) {}
+        if (data && data.instanceId) instanceIds[data.instanceId] = true;
+        return { status: r.status, data: data };
+      });
+    });
+  }
+
+  function renderPendings(data) {
+    var pendings = data.pendings || [];
+    countEl.textContent = pendings.length > 0 ? pendings.length + ' 个待答复' : '';
+    var sig = JSON.stringify(pendings);
+    if (sig === lastSig) return;
+    lastSig = sig;
+    listEl.textContent = '';
+    if (pendings.length === 0) {
+      listEl.appendChild(el('div', 'hint', '暂无待答复的问题（可刷新页面验证 #r/#t 是否保留）。'));
+      return;
+    }
+    pendings.forEach(function (p) {
+      var card = el('div', 'card');
+      var top = el('div', 'top');
+      top.appendChild(el('div', 'task', p.taskName + (p.projectName ? ' · ' + p.projectName : '')));
+      top.appendChild(el('span', 'badge', p.kind));
+      card.appendChild(top);
+      (p.questions || []).forEach(function (q) {
+        card.appendChild(el('div', 'q', q.question));
+      });
+      var row = el('div', 'row');
+      var allowBtn = el('button', 'primary', '允许（PoC）');
+      allowBtn.addEventListener('click', function () {
+        allowBtn.disabled = true;
+        submit('/api/answer', { token: token, pendingId: p.pendingId, choice: { kind: 'permission', behavior: 'allow' } }, '已提交允许');
+      });
+      var denyBtn = el('button', 'danger', '拒绝（PoC）');
+      denyBtn.addEventListener('click', function () {
+        denyBtn.disabled = true;
+        submit('/api/answer', { token: token, pendingId: p.pendingId, choice: { kind: 'permission', behavior: 'deny' } }, '已提交拒绝');
+      });
+      var cancelBtn = el('button', 'ghost', '回电脑处理');
+      cancelBtn.addEventListener('click', function () {
+        cancelBtn.disabled = true;
+        submit('/api/cancel', { token: token, pendingId: p.pendingId }, '已转回电脑');
+      });
+      row.appendChild(allowBtn);
+      row.appendChild(denyBtn);
+      row.appendChild(cancelBtn);
+      card.appendChild(row);
+      listEl.appendChild(card);
+    });
+  }
+
+  function submit(path, payload, okMsg) {
+    api(path, payload).then(function (r) {
+      if (r.status === 200) toast(okMsg);
+      else toast('请求失败: HTTP ' + r.status);
+      poll();
+    }).catch(function () {
+      toast('网络错误，请重试');
+    });
+  }
+
+  function scheduleNext(ms) {
+    if (stopped || document.hidden) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(poll, ms);
+  }
+
+  function poll() {
+    if (stopped) return;
+    if (timer) { clearTimeout(timer); timer = null; }
+    pollCount += 1;
+    api('/api/state?token=' + encodeURIComponent(token)).then(function (r) {
+      lastStatus = String(r.status);
+      renderDiag();
+      if (r.status === 410) {
+        stopped = true;
+        listEl.textContent = '';
+        countEl.textContent = '';
+        listEl.appendChild(el('div', 'hint', '该链接已失效或已作答（410）。'));
+        return;
+      }
+      if (r.status === 503) {
+        lastStatus = '503 (电脑端重连中)';
+        renderDiag();
+        scheduleNext(3000);
+        return;
+      }
+      if (r.status === 429) {
+        lastStatus = '429 (限流退避)';
+        renderDiag();
+        scheduleNext(5000);
+        return;
+      }
+      if (r.status !== 200) {
+        scheduleNext(3000);
+        return;
+      }
+      if (r.data.ended) {
+        stopped = true;
+        listEl.textContent = '';
+        countEl.textContent = '';
+        listEl.appendChild(el('div', 'hint', 'PoC 问题已处理，链接完成生命周期。'));
+        return;
+      }
+      renderPendings(r.data);
+      scheduleNext(2000);
+    }).catch(function (err) {
+      lastStatus = '网络/CORS 错误: ' + (err && err.message ? err.message : 'failed');
+      renderDiag();
+      scheduleNext(3000);
+    });
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      if (timer) { clearTimeout(timer); timer = null; }
+    } else if (!stopped) {
+      poll();
+    }
+  });
+
+  renderDiag();
+  poll();
+})();
+</script>
+</body>
+</html>

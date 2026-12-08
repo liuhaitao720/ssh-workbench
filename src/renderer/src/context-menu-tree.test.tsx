@@ -469,13 +469,12 @@ describe('任务行右键菜单（4.20 / 4.22 / 4.23）', () => {
     })
     renderTree()
     // 第 2 步 W1：本机任务也有终端项（本机终端进任务目录；⋯ 与右键同源，4.20 口径不变）
+    // v2.6：菜单移除「模型服务…」「跳过权限确认」——收敛为动作面
     const local = entries(contextMenuOn(taskRow('t3l')))
     expect(local).toEqual([
       OPEN_ITEM,
       '停止',
       '重命名',
-      '模型服务…',
-      '跳过权限确认：关（点击开启）',
       '-',
       TERM_ITEM,
       '复制 sessionId',
@@ -490,8 +489,6 @@ describe('任务行右键菜单（4.20 / 4.22 / 4.23）', () => {
       OPEN_ITEM,
       '停止',
       '重命名',
-      '模型服务…',
-      '跳过权限确认：关（点击开启）',
       '-',
       TERM_ITEM,
       '复制 sessionId',
@@ -585,87 +582,6 @@ describe('任务行右键菜单（4.20 / 4.22 / 4.23）', () => {
   })
 })
 
-describe('开启「跳过权限确认」二次确认（4.24；范围 OA-8：仅任务行菜单的开关切换）', () => {
-  it('关 → 开：先弹 alertdialog（标题 / 正文取 menu.skipConfirm*），初始焦点在「取消」；Esc 关闭、未调用 setTaskSkipPermissions、焦点回到任务行', async () => {
-    useAppStore.setState({
-      tasks: [makeTask({ id: 't7', projectId: 'pl', name: '待开', status: 'stopped' })]
-    })
-    renderTree()
-    const row = taskRow('t7')
-    const menu = contextMenuOn(row)
-    const toggle = within(menu).getByRole('menuitemcheckbox')
-    expect(toggle.textContent).toBe('跳过权限确认：关（点击开启）')
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-
-    fireEvent.click(toggle)
-    const dlg = await screen.findByRole('alertdialog')
-    expect(screen.queryByRole('menu')).toBeNull() // 先关菜单再开对话框
-    expect(document.getElementById(dlg.getAttribute('aria-labelledby') ?? '')?.textContent).toBe(
-      '开启「跳过权限确认」？'
-    )
-    expect(document.getElementById(dlg.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
-      '下次恢复任务将以 --dangerously-skip-permissions 启动，所有工具调用不再询问。确定开启？'
-    )
-    const cancel = within(dlg).getByRole('button', { name: '取消' })
-    expect(document.activeElement).toBe(cancel)
-    expect(within(dlg).getByRole('button', { name: '确认' }).className).toBe('btn danger')
-
-    fireEvent.keyDown(document, { key: 'Escape' }) // Esc = 取消
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
-    expect(api.setTaskSkipPermissions).not.toHaveBeenCalled()
-    expect(useAppStore.getState().tasks[0].skipPermissions).toBeUndefined()
-    expect(escapeStackSize()).toBe(0)
-    // 焦点回到打开它的任务行：落在行主按钮上（恒在文档里的真实控件）。不是 ⋯——菜单已卸载、
-    // 鼠标也离开了行，⋯ 在真机上是 display:none，focus 是空操作
-    expect(document.activeElement).toBe(row.querySelector('.task-main'))
-    // 行本身不靠 tabindex 承接焦点：带 tabindex 的元素鼠标一点就获焦，点行内空白会让 ⋯ 常显
-    expect(row.hasAttribute('tabindex')).toBe(false)
-  })
-
-  it('点「取消」不调用；点「确认」→ setTaskSkipPermissions(id, true)', async () => {
-    useAppStore.setState({
-      tasks: [makeTask({ id: 't8', projectId: 'pl', name: '确认路径', status: 'stopped' })]
-    })
-    renderTree()
-    fireEvent.click(within(contextMenuOn(taskRow('t8'))).getByRole('menuitemcheckbox'))
-    let dlg = await screen.findByRole('alertdialog')
-    fireEvent.click(within(dlg).getByRole('button', { name: '取消' }))
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
-    expect(api.setTaskSkipPermissions).not.toHaveBeenCalled()
-
-    fireEvent.click(within(contextMenuOn(taskRow('t8'))).getByRole('menuitemcheckbox'))
-    dlg = await screen.findByRole('alertdialog')
-    fireEvent.click(within(dlg).getByRole('button', { name: '确认' }))
-    await waitFor(() => expect(api.setTaskSkipPermissions).toHaveBeenCalledWith('t8', true))
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
-    expect(escapeStackSize()).toBe(0)
-  })
-
-  it('⋯ 菜单里的开关是同一个项：同样二次确认', async () => {
-    useAppStore.setState({
-      tasks: [makeTask({ id: 't8b', projectId: 'pl', name: '菜单入口', status: 'stopped' })]
-    })
-    renderTree()
-    fireEvent.click(within(moreMenuOf(taskRow('t8b'), '任务操作')).getByRole('menuitemcheckbox'))
-    const dlg = await screen.findByRole('alertdialog')
-    expect(within(dlg).getByRole('button', { name: '取消' })).toBeDefined()
-    expect(api.setTaskSkipPermissions).not.toHaveBeenCalled()
-  })
-
-  it('开 → 关：不弹确认框，直接 setTaskSkipPermissions(id, false)；开关项显示已勾选', async () => {
-    useAppStore.setState({
-      tasks: [makeTask({ id: 't9', projectId: 'pl', name: '已开', status: 'stopped', skipPermissions: true })]
-    })
-    renderTree()
-    const menu = contextMenuOn(taskRow('t9'))
-    const toggle = within(menu).getByRole('menuitemcheckbox')
-    expect(toggle.textContent).toBe('跳过权限确认：开（点击关闭）')
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(toggle)
-    await waitFor(() => expect(api.setTaskSkipPermissions).toHaveBeenCalledWith('t9', false))
-    expect(screen.queryByRole('alertdialog')).toBeNull() // 关闭不确认（阳性对照：开关动作本身已发生）
-  })
-})
 
 describe('TaskRow memo：菜单开合不重渲整棵树', () => {
   it('右键 / ⋯ 开合菜单只重渲菜单所属的那一行；别的任务行不重渲', async () => {

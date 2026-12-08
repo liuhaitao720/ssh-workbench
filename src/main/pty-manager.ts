@@ -1,7 +1,7 @@
 import { spawn as ptySpawn, type IPty } from 'node-pty'
 import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import type { AgentAdapter, AgentSpawnArgsCtx, PtyDataEvent } from '../shared/types'
+import type { AgentAdapter, AgentSpawnArgsCtx, PermissionMode, PtyDataEvent } from '../shared/types'
 import type { PtyBackend } from './pty-backend'
 import {
   IS_WIN,
@@ -19,12 +19,26 @@ export { pickClaudePaths }
 export interface SessionArgsOptions {
   /** v0.3.1 任务级开关：spawn 附加 --dangerously-skip-permissions */
   skipPermissions?: boolean
+  /**
+   * v2.6 权限模式（预置带出/新建任务可改）：bypass=--dangerously-skip-permissions
+   * （等价旧 skipPermissions）；auto/plan=--permission-mode <mode>（仅 claude 语义）；
+   * default/undefined=不附加。skipPermissions 与 permissionMode 同给时 mode 优先。
+   */
+  permissionMode?: PermissionMode
   /** v3.2 per-task claude settings 文件路径（hooks 注入）；spawn 附加 --settings <path> */
   settingsPath?: string
 }
 
+/** v2.6 权限模式 → claude CLI 参数（claude 专属；default 不附加） */
+export function permissionModeArgs(mode: PermissionMode | undefined): string[] {
+  if (mode === 'bypass') return ['--dangerously-skip-permissions']
+  if (mode === 'auto' || mode === 'plan') return ['--permission-mode', mode]
+  return []
+}
+
 /** 新会话：claude --session-id <uuid> -n <name>（与 buildResumeArgs 互斥，结构性防呆）；
  *  opts.skipPermissions=true 附加 --dangerously-skip-permissions（v0.3.1，任务级开关）；
+ *  opts.permissionMode 附加权限模式参数（v2.6，优先于 skipPermissions）；
  *  opts.settingsPath 附加 --settings <path>（v3.2 hooks 注入，缺省不附——e2e 直连路径行为不变） */
 export function buildNewSessionArgs(
   sessionId: string,
@@ -36,13 +50,16 @@ export function buildNewSessionArgs(
     sessionId,
     '-n',
     name,
-    ...(opts?.skipPermissions ? ['--dangerously-skip-permissions'] : []),
+    ...permissionModeArgs(opts?.permissionMode),
+    ...(opts?.permissionMode === undefined && opts?.skipPermissions
+      ? ['--dangerously-skip-permissions']
+      : []),
     ...(opts?.settingsPath ? ['--settings', opts.settingsPath] : [])
   ]
 }
 
 /** 恢复会话：claude --resume <uuid> -n <name>（与 buildNewSessionArgs 互斥）；
- *  沿用任务记录的 skipPermissions 元数据（切换在下次恢复生效）；
+ *  沿用任务记录的 skipPermissions/permissionMode 元数据（切换在下次恢复生效）；
  *  settingsPath 同 buildNewSessionArgs（v3.2） */
 export function buildResumeArgs(
   sessionId: string,
@@ -54,7 +71,10 @@ export function buildResumeArgs(
     sessionId,
     '-n',
     name,
-    ...(opts?.skipPermissions ? ['--dangerously-skip-permissions'] : []),
+    ...permissionModeArgs(opts?.permissionMode),
+    ...(opts?.permissionMode === undefined && opts?.skipPermissions
+      ? ['--dangerously-skip-permissions']
+      : []),
     ...(opts?.settingsPath ? ['--settings', opts.settingsPath] : [])
   ]
 }

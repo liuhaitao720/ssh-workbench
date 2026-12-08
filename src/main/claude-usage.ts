@@ -109,12 +109,18 @@ export function readObservedModels(file: string): string[] {
     if (line === '' || (!line.includes('"model"') && !line.includes('"requestModelId"'))) continue
     try {
       const o = JSON.parse(line) as {
+        type?: string
+        model?: string
         message?: { model?: string }
         providerData?: { model?: string; requestModelId?: string }
       }
       // CodeBuddy 实测：模型在 providerData.model / requestModelId，message.model 无此字段；
-      // claude 仍走 message.model（无 providerData），逐字节不变。
-      const m = o.message?.model ?? o.providerData?.model ?? o.providerData?.requestModelId
+      // agy 实测：PLANNER_RESPONSE 顶层带 model；claude 仍走 message.model。
+      const m =
+        o.message?.model ??
+        o.providerData?.model ??
+        o.providerData?.requestModelId ??
+        (o.type === 'PLANNER_RESPONSE' ? o.model : undefined)
       if (typeof m === 'string' && m !== '' && !out.includes(m)) out.push(m)
     } catch {
       continue
@@ -125,6 +131,22 @@ export function readObservedModels(file: string): string[] {
 
 /** 写类工具（文件落盘/覆盖）——会话写入追踪口径（交付浮窗第二数据源） */
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+const AGY_WRITE_TOOLS = new Set(['write_file', 'edit_file'])
+
+function unwrapJsonQuotedPath(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const s = raw.trim()
+  if (s === '') return undefined
+  if (s.startsWith('"') && s.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(s)
+      if (typeof parsed === 'string' && parsed !== '') return parsed
+    } catch {
+      /* 退回原串 */
+    }
+  }
+  return s
+}
 
 /**
  * 2026-12-01 所有者反馈：本次会话写入的文件路径（最新在前、去重、≤30）。
@@ -163,14 +185,16 @@ export function readWrittenFilesWithTime(file: string): WrittenFile[] {
   }
   for (let i = lines.length - 1; i >= 0 && out.length < 30; i--) {
     const line = lines[i] ?? ''
-    // CodeBuddy 的 arguments 是转义 JSON（文本里是 \"file_path\"），故只匹配字段名本身
-    if (line === '' || !line.includes('file_path')) continue
+    // CodeBuddy 的 arguments 是转义 JSON（文本里是 \"file_path\"）；agy 写在 tool_calls[].args.Path
+    if (line === '' || (!line.includes('file_path') && !line.includes('tool_calls'))) continue
     try {
       const o = JSON.parse(line) as {
         type?: string
         name?: string
         timestamp?: unknown
+        created_at?: unknown
         arguments?: string
+        tool_calls?: Array<{ name?: string; args?: { Path?: unknown; path?: unknown } }>
         message?: { content?: Array<{ type?: string; name?: string; input?: { file_path?: unknown } }> }
       }
       for (const c of o.message?.content ?? []) {
@@ -186,6 +210,11 @@ export function readWrittenFilesWithTime(file: string): WrittenFile[] {
       ) {
         const a = JSON.parse(o.arguments) as { file_path?: unknown }
         add(a.file_path, o.timestamp)
+      }
+      // agy：{"type":"PLANNER_RESPONSE","created_at":"...","tool_calls":[{"name":"write_file","args":{"Path":"\"...\""}}]}
+      for (const tc of o.tool_calls ?? []) {
+        if (typeof tc?.name !== 'string' || !AGY_WRITE_TOOLS.has(tc.name)) continue
+        add(unwrapJsonQuotedPath(tc.args?.Path ?? tc.args?.path), o.created_at ?? o.timestamp)
       }
     } catch {
       continue
@@ -218,11 +247,23 @@ export function readRecentUserTexts(file: string, max = 12): string[] {
   const lines = buf.toString('utf8').split('\n')
   for (let i = lines.length - 1; i >= 0 && out.length < max; i--) {
     const line = lines[i] ?? ''
-    if (line === '' || !line.includes('"user"')) continue
+    if (line === '' || (!line.includes('"user"') && !line.includes('"USER_INPUT"'))) continue
     try {
       const o = JSON.parse(line) as {
         type?: string
+        content?: unknown
         message?: { content?: unknown }
+      }
+      if (o.type === 'USER_INPUT' && typeof o.content === 'string') {
+        const reqMatches = [...o.content.matchAll(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/g)]
+        const text =
+          reqMatches.length > 0
+            ? reqMatches.map((m) => (m[1] ?? '').trim()).filter((s) => s !== '').join('\n')
+            : o.content.startsWith('The following is a <SYSTEM_MESSAGE>')
+              ? ''
+              : o.content.trim()
+        if (text !== '' && !out.includes(text)) out.push(text.slice(0, 2000))
+        continue
       }
       if (o.type !== 'user') continue
       const c = o.message?.content

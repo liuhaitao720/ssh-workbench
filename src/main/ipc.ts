@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
@@ -13,9 +14,12 @@ import type {
   CreateTaskOptions,
   DiffFileEntry,
   HandoffSuggestEvent,
+  ClaudeCcSwitchView,
   NotifyConfig,
   NotifyEventFlags,
   ProjectRecord,
+  PresetAgentConfig,
+  PermissionMode,
   ProviderConfig,
   ProviderRegistryState,
   PtyDataEvent,
@@ -76,6 +80,9 @@ import { FontScanner } from './font-scan'
 import { NotifyService } from './notify'
 import { ProjectStore } from './project-store'
 import { ProviderStore } from './providers-store'
+import { PresetStore, seedPresetsFrom } from './presets-store'
+import { readRemotePresets, saveRemotePreset, removeRemotePreset } from './remote-presets'
+import { readLocalCcSwitchSettings, readRemoteCcSwitchSettings } from './cc-switch-settings'
 import {
   probeRemoteModels,
   readRemoteProviders,
@@ -102,12 +109,13 @@ import {
   readUsageSnapshot,
   readObservedModels,
   readRecentUserTexts,
-  sessionFileFor,
   readWrittenFiles,
   readWrittenFilesWithTime
 } from './claude-usage'
 import { getAdapter } from './agents/registry'
+import { resolveAgyConversationId, sessionFileForAgy } from './agents/agy'
 import { codebuddyProjectDirName } from './agents/codebuddy'
+import { effectiveContextWindowOf } from '../shared/context-window'
 import { TokenGovernor, type PersistedState } from './token-governor'
 import { inputDraft } from './input-draft'
 import {
@@ -391,6 +399,8 @@ export interface AppContext {
   readonly appUpdate: AppUpdater
   /** v1.4 模型服务 provider 档案（providers.json；createTask/resumeTask 解析注入 env） */
   readonly providers: ProviderStore
+  /** v2.6 预置 Agent 档案（presets.json；claude+custom 投影 providers——同 id 镜像复用注入链） */
+  readonly presets: PresetStore
   /** v1.4 本地代理（纯隧道；运行期间任务 HTTP_PROXY 统一指向它，按端点域名路由） */
   readonly localProxy: LocalProxyHandle
   /** v1.4 provider 解析（任务 providerId > 默认 > 不注入）→ ANTHROPIC_* env；测试直接调用 */
@@ -671,6 +681,8 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
   })
   // v1.4 模型服务 provider 档案：userData/providers.json（apiKey 属凭据仅存本地）
   const providers = new ProviderStore(baseDir)
+  // v2.6 预置 Agent 档案：userData/presets.json（claude+custom 保存时投影 providers——见 IPC 层）
+  const presets = new PresetStore(baseDir)
   // v1.4 本地代理：路由表 = provider 端点 host → 该 provider 的外部代理（无=直连）。
   // 每连接现取——provider 增删/改代理配置即时生效，无需重启代理
   const localProxy = createLocalProxy({
@@ -1409,7 +1421,28 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
         ? project.connectionId
         : undefined
     // P1/P2：默认 claude；codebuddy 本地与远程均走适配器（远程平台 Auth 在 VM 侧完成）
-    const agentId = opts.agentId ?? 'claude'
+    // v2.6 预置解析（预置带出 agentId/权限模式/网关投影/窗口）：预置缺失/已删时回退
+    // 旧参数（opts.agentId/skipPermissions），不阻断创建；读取失败同降级。
+    const preset =
+      opts.presetId !== undefined && opts.presetId !== ''
+        ? remoteCid !== undefined
+          ? await readRemotePresets(connection, remoteCid)
+              .then((s) => s.presets.find((p) => p.id === opts.presetId))
+              .catch(() => undefined)
+          : presets.state().presets.find((p) => p.id === opts.presetId)
+        : undefined
+    const agentId = preset !== undefined ? preset.cli : (opts.agentId ?? 'claude')
+    const permissionMode: PermissionMode | undefined =
+      opts.permissionMode ?? preset?.permissionMode
+    // claude+custom 且网关已配 → providerId=预置 id（保存时投影 providers 同 id 镜像，
+    // 复用 v1.4 注入链：baseUrl/keyType/proxy/slots/1M 后缀全走既有路径）
+    const providerId =
+      preset !== undefined &&
+      preset.cli === 'claude' &&
+      preset.providerSource === 'custom' &&
+      (preset.gateway?.baseUrl ?? '') !== ''
+        ? preset.id
+        : opts.providerId
     let cwd = project.dir
     let worktreePath: string | undefined
     if (opts.isolation === 'worktree') {
@@ -1440,12 +1473,14 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
           agentId === 'claude'
             ? buildNewSessionArgs(taskId, name, {
                 skipPermissions: opts.skipPermissions,
+                ...(permissionMode !== undefined ? { permissionMode } : {}),
                 settingsPath
               })
             : agent.buildArgs({
                 sessionId: taskId,
                 name,
                 skipPermissions: opts.skipPermissions,
+                ...(permissionMode !== undefined ? { permissionMode } : {}),
                 settingsPath,
                 model: opts.model
               })
@@ -1466,11 +1501,12 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
         const settingsPath = await activity.buildSettings(taskId)
         if (agentId === 'claude') {
           // v1.4：任务指定 provider/model/modelMode（缺省走默认链）→ spawn env 注入
-          const providerEnv = resolveProviderEnv(opts.providerId, opts.model, opts.modelMode)
+          const providerEnv = resolveProviderEnv(providerId, opts.model, opts.modelMode)
           await pty.spawnClaude(
             taskId,
             buildNewSessionArgs(taskId, name, {
               skipPermissions: opts.skipPermissions,
+              ...(permissionMode !== undefined ? { permissionMode } : {}),
               settingsPath
             }),
             cwd,
@@ -1482,6 +1518,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
             sessionId: taskId,
             name,
             skipPermissions: opts.skipPermissions,
+            ...(permissionMode !== undefined ? { permissionMode } : {}),
             settingsPath,
             model: opts.model
           }, cwd)
@@ -1509,9 +1546,12 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       cwd,
       ...(worktreePath ? { worktreePath } : {}),
       ...(opts.skipPermissions ? { skipPermissions: true } : {}),
-      ...(opts.providerId !== undefined && opts.providerId !== ''
-        ? { providerId: opts.providerId }
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
+      ...(opts.presetId !== undefined && opts.presetId !== '' ? { presetId: opts.presetId } : {}),
+      ...(preset?.contextWindowTokens !== undefined
+        ? { contextWindowTokens: preset.contextWindowTokens }
         : {}),
+      ...(providerId !== undefined && providerId !== '' ? { providerId } : {}),
       ...(opts.model !== undefined && opts.model !== '' ? { model: opts.model } : {}),
       ...(opts.modelMode === 'auto' ? { modelMode: 'auto' as const } : {}),
       status: 'running',
@@ -1551,6 +1591,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
           (task.agentId ?? 'claude') === 'claude'
             ? buildResumeArgs(task.sessionId, task.name, {
                 skipPermissions: task.skipPermissions === true,
+                ...(task.permissionMode !== undefined ? { permissionMode: task.permissionMode } : {}),
                 settingsPath
               })
             : agent.buildArgs({
@@ -1558,6 +1599,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
                 name: task.name,
                 resume: true,
                 skipPermissions: task.skipPermissions === true,
+                ...(task.permissionMode !== undefined ? { permissionMode: task.permissionMode } : {}),
                 settingsPath,
                 model: task.model
               })
@@ -1583,11 +1625,13 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
         const settingsPath = await activity.buildSettings(task.id)
         if ((task.agentId ?? 'claude') === 'claude') {
           // v1.4：沿用任务记录的 provider/model 元数据（与 skipPermissions 同语义——切换在下次恢复生效）
+          // v2.6：permissionMode 随记录恢复（预置带出；bypass 与旧 skipPermissions 同 flag）
           const providerEnv = resolveProviderEnv(task.providerId, task.model, task.modelMode)
           await pty.spawnClaude(
             task.id,
             buildResumeArgs(task.sessionId, task.name, {
               skipPermissions: task.skipPermissions === true,
+              ...(task.permissionMode !== undefined ? { permissionMode: task.permissionMode } : {}),
               settingsPath
             }),
             task.cwd,
@@ -1602,6 +1646,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
               name: task.name,
               resume: true,
               skipPermissions: task.skipPermissions === true,
+              ...(task.permissionMode !== undefined ? { permissionMode: task.permissionMode } : {}),
               settingsPath,
               model: task.model
             },
@@ -1752,7 +1797,14 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       (registry.defaultProviderId !== undefined
         ? registry.providers.find((p) => p.id === registry.defaultProviderId)
         : undefined)
-    if (provider === undefined) return undefined
+    if (provider === undefined) {
+      // v2.6 预置「cc-switch」模式下的任务级固定模型：无网关注入，但用户在新建任务
+      // 明确选了模型仍需 ANTHROPIC_MODEL（旧 UI「跟随默认」从不带 model——对旧行为零影响）
+      if (modelMode !== 'auto' && model !== undefined && model !== '') {
+        return { ANTHROPIC_MODEL: model }
+      }
+      return undefined
+    }
     const env: Record<string, string> = { ANTHROPIC_BASE_URL: provider.baseUrl }
     if (provider.apiKey !== '') {
       env[provider.apiKeyType === 'api_key' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN'] =
@@ -1824,6 +1876,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       quitting = true
     },
     providers,
+    presets,
     localProxy,
     resolveProviderEnv,
     smokeReports,
@@ -1886,6 +1939,8 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       const task = tasks.get(taskId)
       return getAdapter(task?.agentId).compactCommand(instruction)
     },
+    // 原生自带压缩 CLI（如 agy/codebuddy）跳过 75% 自动注入，避免双重压缩与击穿前缀缓存
+    autoCompact: (taskId) => getAdapter(tasks.get(taskId)?.agentId).autoCompact(),
     // v2.4.0：窗口大小取自应用设置，改设置后下一次采样即生效（无需重启）
     windowTokens: () => ctx.appSettings.get().contextWindowTokens,
     // v2.4.0 排队修复：CLI 忙时键入会缓冲到任务结束；且输入框必须有未提交内容时不插话。
@@ -2507,6 +2562,109 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   })
   ipcMain.handle(IpcChannels.TermLocalList, (): TermLocalSession[] => ctx.termLocal.list())
 
+  /**
+   * 统一解析本机任务会话日志文件路径：
+   * - claude / codebuddy：直接走适配器 sessionFile(cwd, sessionId)
+   * - agy：--project <taskId> 与 brain/<conversationId> 不是同一个 ID，首次命中后把
+   *   conversationId 持久化到 task.externalSessionId，避免反复扫 history.jsonl。
+   */
+  const resolveLocalTaskSessionFile = (task: TaskRecord | undefined): string | undefined => {
+    if (task === undefined) return undefined
+    const agentId = task.agentId ?? 'claude'
+    if (agentId !== 'agy') return getAdapter(agentId).sessionFile(task.cwd, task.sessionId)
+    if (task.externalSessionId !== undefined && task.externalSessionId !== '') {
+      return sessionFileForAgy(task.externalSessionId)
+    }
+    const direct = sessionFileForAgy(task.sessionId)
+    if (existsSync(direct)) return direct
+    const excludeIds = new Set(
+      tasks
+        .list()
+        .filter((t) => t.id !== task.id && t.externalSessionId !== undefined && t.externalSessionId !== '')
+        .map((t) => t.externalSessionId!)
+    )
+    const resolved = resolveAgyConversationId({
+      cwd: task.cwd,
+      createdAtMs: Date.parse(task.createdAt) || 0,
+      excludeIds
+    })
+    if (resolved !== null) {
+      const updated = tasks.upsert({ ...task, externalSessionId: resolved })
+      broadcast(IpcChannels.TaskUpdate, updated)
+      return sessionFileForAgy(resolved)
+    }
+    return direct
+  }
+
+  /** 统一构造远程 VM 侧会话文件路径（claude / codebuddy / agy 三分流） */
+  const remoteSessionFilePath = (
+    agentId: string | undefined,
+    cwd: string,
+    sessionId: string,
+    externalSessionId?: string
+  ): string => {
+    if (agentId === 'agy') {
+      const sid =
+        externalSessionId !== undefined && externalSessionId !== '' ? externalSessionId : sessionId
+      return `$HOME/.gemini/antigravity-cli/brain/${sid}/.system_generated/logs/transcript.jsonl`
+    }
+    if (agentId === 'codebuddy') {
+      return `$HOME/.codebuddy/projects/${codebuddyProjectDirName(cwd)}/${sessionId}.jsonl`
+    }
+    return `$HOME/.claude/projects/${cwd.replace(/[^a-zA-Z0-9]/g, '-')}/${sessionId}.jsonl`
+  }
+
+  /** 远程 VM 上反查 agy conversationId（尾读 $HOME/.gemini/antigravity-cli/history.jsonl） */
+  const resolveRemoteAgyConversationId = async (
+    cid: string,
+    task: TaskRecord
+  ): Promise<string | undefined> => {
+    if (task.externalSessionId !== undefined && task.externalSessionId !== '') {
+      return task.externalSessionId
+    }
+    try {
+      const r = await ctx.connection.exec(
+        cid,
+        'f="$HOME/.gemini/antigravity-cli/history.jsonl"; [ -f "$f" ] && tail -c 131072 "$f" || true'
+      )
+      const norm = (s: string): string => s.replace(/\\/g, '/').replace(/\/+$/, '')
+      const target = norm(task.cwd)
+      const createdAtMs = Date.parse(task.createdAt) || 0
+      const excludeIds = new Set(
+        tasks
+          .list()
+          .filter((t) => t.id !== task.id && t.externalSessionId !== undefined && t.externalSessionId !== '')
+          .map((t) => t.externalSessionId!)
+      )
+      const lines = r.stdout.split('\n')
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i] ?? ''
+        if (line === '' || !line.includes('"conversationId"')) continue
+        try {
+          const o = JSON.parse(line) as {
+            timestamp?: number
+            workspace?: string
+            conversationId?: string
+          }
+          if (typeof o.conversationId !== 'string' || o.conversationId === '') continue
+          if (excludeIds.has(o.conversationId)) continue
+          if (typeof o.workspace !== 'string' || norm(o.workspace) !== target) continue
+          if (createdAtMs > 0 && typeof o.timestamp === 'number' && o.timestamp < createdAtMs - 10_000) {
+            continue
+          }
+          const updated = tasks.upsert({ ...task, externalSessionId: o.conversationId })
+          broadcast(IpcChannels.TaskUpdate, updated)
+          return o.conversationId
+        } catch {
+          continue
+        }
+      }
+    } catch {
+      /* 远程历史读取失败不阻断 */
+    }
+    return undefined
+  }
+
   // ── 第 2 步 W4 上下文占用（确认单 4.2：本机 jsonl 尾读；远程随第 3 步发版）──
   ipcMain.handle(
     IpcChannels.TaskUsageGet,
@@ -2515,18 +2673,25 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         return { tokens: null, model: null, idle: false }
       }
       // P1：按任务 agent 取适配器（缺省 claude，返回值与改造前一致）
-      const agent = getAdapter(typeof agentId === 'string' ? agentId : undefined)
-      const snap = readUsageSnapshot(agent.sessionFile(cwd, sessionId), (line) => agent.parseUsageLine(line))
-      // T1：采样驱动治理（仅在 frontmost 任务轮询到用量时发生）
+      const resolvedAgentId = typeof agentId === 'string' ? agentId : undefined
+      const agent = getAdapter(resolvedAgentId)
+      const task = typeof taskId === 'string' && taskId !== '' ? tasks.get(taskId) : undefined
+      const file =
+        task !== undefined
+          ? (resolveLocalTaskSessionFile(task) ?? agent.sessionFile(cwd, sessionId))
+          : agent.sessionFile(cwd, sessionId)
+      const snap = readUsageSnapshot(file, (line) => agent.parseUsageLine(line))
+      // T1：采样驱动治理（仅在 frontmost 任务轮询到用量时发生）；v2.6 预置任务级窗口优先，agy 默认 1M
       if (typeof taskId === 'string' && taskId !== '') {
-        const decision = tokenGovernor.observe(taskId, snap)
+        const win = effectiveContextWindowOf(task ?? { agentId: resolvedAgentId }, ctx.appSettings.get().contextWindowTokens)
+        const decision = tokenGovernor.observe(taskId, snap, win)
         if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
       }
       return { ...snap, idle: taskIdle(taskId) }
     }
   )
 
-  // P2：远程任务上下文占用——VM 侧会话 jsonl 尾读，按 agent 解析（claude/codebuddy 目录不同）
+  // P2：远程任务上下文占用——VM 侧会话 jsonl 尾读，按 agent 解析（claude/codebuddy/agy 分流）
   ipcMain.handle(
     IpcChannels.RemoteTaskUsageGet,
     async (_e, cid: unknown, cwd: unknown, sessionId: unknown, agentId?: unknown, taskId?: unknown) => {
@@ -2540,19 +2705,27 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         return empty
       }
       try {
-        const agent = getAdapter(typeof agentId === 'string' ? agentId : undefined)
-        const enc =
-          agent.id === 'codebuddy' ? codebuddyProjectDirName(cwd) : cwd.replace(/[^a-zA-Z0-9]/g, '-')
-        const root = agent.id === 'codebuddy' ? '$HOME/.codebuddy/projects' : '$HOME/.claude/projects'
-        const quotedSid = `"${sessionId.replace(/["\\$`]/g, '\\$&')}"`
-        const cmd = `f="${root}/${enc}/${quotedSid}.jsonl"; [ -f "$f" ] || exit 0; tail -c 524288 "$f"`
+        const resolvedAgentId = typeof agentId === 'string' ? agentId : undefined
+        const agent = getAdapter(resolvedAgentId)
+        const task = typeof taskId === 'string' && taskId !== '' ? tasks.get(taskId) : undefined
+        const extSid =
+          agent.id === 'agy' && task !== undefined
+            ? await resolveRemoteAgyConversationId(cid, task)
+            : task?.externalSessionId
+        const rawPath = remoteSessionFilePath(agent.id, cwd, sessionId, extSid)
+        const safePath = rawPath.replace(/["\\`]/g, '\\$&')
+        const cmd = `f="${safePath}"; [ -f "$f" ] || exit 0; tail -c 524288 "$f"`
         const r = await ctx.connection.exec(cid, cmd)
         const lines = r.stdout.split('\n')
         for (let i = lines.length - 1; i >= 0; i--) {
           const snap = agent.parseUsageLine(lines[i] ?? '')
           if (snap !== null) {
             if (typeof taskId === 'string' && taskId !== '') {
-              const decision = tokenGovernor.observe(taskId, snap)
+              const win = effectiveContextWindowOf(
+                task ?? { agentId: resolvedAgentId },
+                ctx.appSettings.get().contextWindowTokens
+              )
+              const decision = tokenGovernor.observe(taskId, snap, win)
               if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
             }
             return { tokens: snap.tokens, model: snap.model, idle: taskIdle(taskId) }
@@ -2567,7 +2740,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
 
   // ── T1 上下文交接：建议响应 + handoff.md + 续接任务 ──────────────────
   const buildHandoffContent = (task: TaskRecord): string => {
-    const file = sessionFileFor(task.cwd, task.sessionId)
+    const file = resolveLocalTaskSessionFile(task) ?? getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId)
     const lines = [
       '# 上下文交接',
       '',
@@ -2600,11 +2773,36 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     if (typeof taskId === 'string' && taskId !== '') tokenGovernor.snooze(taskId)
   })
 
-  ipcMain.handle(IpcChannels.HandoffCompactNow, (_e, taskId: unknown) => {
-    if (typeof taskId === 'string' && taskId !== '') {
-      const decision = tokenGovernor.compactNow(taskId)
-      if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
+  /** agy 离线会话压缩：仅在进程非运行态且已绑定 conversationId 时执行原生压缩子命令 */
+  const runAgyOfflineCompact = (task: TaskRecord): void => {
+    const rawCid = ctx.projects.get(task.projectId)?.connectionId
+    const cid = rawCid !== undefined && rawCid !== '' ? rawCid : undefined
+    const convId = task.externalSessionId
+    if (convId === undefined || convId === '' || task.status === 'running') return
+    if (cid !== undefined) {
+      void ctx.connection
+        .exec(cid, `${getAdapter('agy').remoteBin()} conversations compact -y ${posixQuote(convId)}`)
+        .catch(() => {})
+      return
     }
+    void getAdapter('agy')
+      .resolveBin()
+      .then((bin) => {
+        execFile(bin, ['conversations', 'compact', '-y', convId], { timeout: 30_000 }, () => {})
+      })
+      .catch(() => {})
+  }
+
+  ipcMain.handle(IpcChannels.HandoffCompactNow, (_e, taskId: unknown) => {
+    if (typeof taskId !== 'string' || taskId === '') return
+    const task = tasks.get(taskId)
+    if (task?.agentId === 'agy') {
+      // agy TUI 无 /compact 斜杠命令，避免把指令当普通对话发给模型烧 token；仅离线时走原生子命令
+      runAgyOfflineCompact(task)
+      return
+    }
+    const decision = tokenGovernor.compactNow(taskId)
+    if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
   })
 
   ipcMain.handle(IpcChannels.HandoffCreate, async (_e, taskId: unknown) => {
@@ -2672,12 +2870,13 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       (registry.defaultProviderId !== undefined
         ? registry.providers.find((p) => p.id === registry.defaultProviderId)
         : undefined)
-    // 2026-12-01：观测模型按任务 agent 取会话文件——claude 走 ~/.claude、codebuddy 走
-    // ~/.codebuddy（适配器 sessionFile）；否则 codebuddy 任务无 provider 时探测永远为空、切换不可用。
+    // 2026-12-01：观测模型按任务 agent 取会话文件——claude/codebuddy/agy 统一走路径解析器
     const observed =
       remoteCid !== undefined || task.sessionId === ''
         ? []
-        : readObservedModels(getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId))
+        : readObservedModels(
+            resolveLocalTaskSessionFile(task) ?? getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId)
+          )
     let probed: string[] = []
     if (provider !== undefined && provider.models.length === 0) {
       const cacheKey = `${remoteCid ?? 'local'}:${provider.id}`
@@ -2832,7 +3031,7 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
     let tokens: number | null = null
     try {
       if (cid === undefined) {
-        const file = agent.sessionFile(task.cwd, task.sessionId)
+        const file = resolveLocalTaskSessionFile(task) ?? agent.sessionFile(task.cwd, task.sessionId)
         try {
           lastWriteMs = statSync(file).mtimeMs
         } catch {
@@ -2840,10 +3039,11 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
         }
         tokens = readUsageSnapshot(file, (line) => agent.parseUsageLine(line)).tokens
       } else {
-        const enc =
-          agent.id === 'codebuddy' ? codebuddyProjectDirName(task.cwd) : task.cwd.replace(/[^a-zA-Z0-9]/g, '-')
-        const root = agent.id === 'codebuddy' ? '.codebuddy' : '.claude'
-        const f = `$HOME/${root}/projects/${enc}/${posixQuote(task.sessionId)}.jsonl`
+        const extSid =
+          agent.id === 'agy'
+            ? await resolveRemoteAgyConversationId(cid, task)
+            : task.externalSessionId
+        const f = remoteSessionFilePath(agent.id, task.cwd, task.sessionId, extSid)
         const r = await ctx.connection.exec(cid, `f="${f}"; [ -f "$f" ] && { stat -c '%Y' "$f"; tail -c 524288 "$f"; }`)
         const lines = r.stdout.split('\n')
         const sec = Number((lines[0] ?? '').trim())
@@ -2868,6 +3068,10 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
     if (typeof taskId !== 'string') return
     const task = ctx.tasks.list().find((t) => t.id === taskId)
     if (task === undefined || activity.current(taskId) !== 'idle' || inputDraft.hasDraft(taskId)) return
+    if (task.agentId === 'agy') {
+      runAgyOfflineCompact(task)
+      return
+    }
     // pty 是 RoutingPtyManager——按任务归属自动路由本机/远程，无需手工分流
     tokenGovernor.wrapupCompact(taskId)
   })
@@ -2952,7 +3156,10 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
         task.sessionId === ''
           ? []
           : cid === undefined
-            ? readWrittenFilesWithTime(getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId))
+            ? readWrittenFilesWithTime(
+                resolveLocalTaskSessionFile(task) ??
+                  getAdapter(task.agentId).sessionFile(task.cwd, task.sessionId)
+              )
             : await readRemoteWrittenTimes(cid, task.cwd, task.sessionId, task.agentId)
       const sessionWritesRaw =
         task.sessionId === ''
@@ -3512,6 +3719,211 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
         : await saveRemoteProvider(ctx.connection, dst.id!, stripped)
     }
   )
+
+  // ── v2.6 预置 Agent（设计 design/multi-agent-orchestration-v1.html v4）────────
+  // 存储：本机 presets.json / VM ~/.cwb/presets.json。claude+custom 预置保存时
+  // **投影** providers（同 id 镜像）——createTask/resume 的 env 注入走 v1.4 既有链，
+  // 预置层只做编排。isDefault 归一后同步 defaultProviderId（默认预置非 claude+custom
+  // 时清空默认 provider——避免平台 Auth 预置默认时 claude 任务被旧镜像污染）。
+  const presetProjection = (p: PresetAgentConfig): ProviderConfig | undefined => {
+    const gw = p.gateway
+    if (p.cli !== 'claude' || p.providerSource !== 'custom' || gw === undefined) return undefined
+    if (typeof gw.baseUrl !== 'string' || gw.baseUrl.trim() === '') return undefined
+    return {
+      id: p.id,
+      name: p.name,
+      format: gw.format,
+      ...(gw.apiKeyType !== undefined ? { apiKeyType: gw.apiKeyType } : {}),
+      baseUrl: gw.baseUrl.trim(),
+      apiKey: typeof gw.apiKey === 'string' ? gw.apiKey : '',
+      // 镜像只带启用模型（表格停用行不进新建任务下拉）
+      models: p.models.filter((m) => !(p.disabledModels ?? []).includes(m)),
+      ...(p.models1M !== undefined && p.models1M.length > 0 ? { models1M: p.models1M } : {}),
+      ...(p.defaultModel !== undefined && p.defaultModel !== '' ? { defaultModel: p.defaultModel } : {}),
+      ...(gw.proxyUrl !== undefined && gw.proxyUrl !== '' ? { proxyUrl: gw.proxyUrl } : {}),
+      ...(gw.slotModels !== undefined ? { slotModels: gw.slotModels } : {})
+    }
+  }
+  /** 本地全量重投影（保存/删除/复制后调用；默认链按预置默认裁定） */
+  function resyncLocalPresetProjection(): void {
+    const all = ctx.presets.state().presets
+    for (const p of all) {
+      const mirror = presetProjection(p)
+      if (mirror !== undefined) ctx.providers.save(mirror)
+      else if (ctx.providers.get(p.id) !== undefined) ctx.providers.remove(p.id)
+    }
+    const def = all.find((p) => p.isDefault === true)
+    ctx.providers.setDefault(def !== undefined && presetProjection(def) !== undefined ? def.id : undefined)
+  }
+  /** 远程全量重投影（VM providers.json read-modify-write；语义同本地） */
+  async function resyncRemotePresetProjection(cid: string): Promise<void> {
+    const all = (await readRemotePresets(ctx.connection, cid)).presets
+    const reg = await readRemoteProviders(ctx.connection, cid)
+    for (const p of all) {
+      const mirror = presetProjection(p)
+      if (mirror !== undefined) await saveRemoteProvider(ctx.connection, cid, mirror)
+      else if (reg.providers.some((x) => x.id === p.id)) await removeRemoteProvider(ctx.connection, cid, p.id)
+    }
+    const def = all.find((p) => p.isDefault === true)
+    await setRemoteDefault(
+      ctx.connection,
+      cid,
+      def !== undefined && presetProjection(def) !== undefined ? def.id : undefined
+    )
+  }
+  /** 预置入参校验（结构 + 最小语义；错误即 reject，renderer 就近展示） */
+  function validatePresetInput(raw: unknown): PresetAgentConfig {
+    if (typeof raw !== 'object' || raw === null) {
+      throw new Error(translate(mainLanguage(), 'provider.errShape'))
+    }
+    const o = raw as Record<string, unknown>
+    const name = typeof o['name'] === 'string' ? o['name'].trim() : ''
+    if (name === '') throw new Error(translate(mainLanguage(), 'preset.errNameRequired'))
+    const cli = o['cli']
+    if (cli !== 'claude' && cli !== 'codebuddy' && cli !== 'agy') {
+      throw new Error(translate(mainLanguage(), 'provider.errShape'))
+    }
+    const pm = o['permissionMode']
+    const permissionMode: PermissionMode =
+      pm === 'auto' || pm === 'plan' || pm === 'bypass' || pm === 'default' ? pm : 'default'
+    const models = Array.isArray(o['models'])
+      ? (o['models'] as unknown[]).filter((m): m is string => typeof m === 'string' && m !== '')
+      : []
+    const gwRaw = o['gateway']
+    const gateway =
+      gwRaw !== undefined && gwRaw !== null && typeof gwRaw === 'object'
+        ? (() => {
+            const g = gwRaw as Record<string, unknown>
+            const format = g['format'] === 'openai' ? ('openai' as const) : ('anthropic' as const)
+            const baseUrl = typeof g['baseUrl'] === 'string' ? g['baseUrl'].trim() : ''
+            const apiKey = typeof g['apiKey'] === 'string' ? g['apiKey'] : ''
+            if (baseUrl === '' && apiKey === '') return undefined
+            const slotsRaw = g['slotModels']
+            const slotModels =
+              slotsRaw !== undefined && typeof slotsRaw === 'object' && slotsRaw !== null
+                ? (slotsRaw as { sonnet?: string; opus?: string; fable?: string; haiku?: string })
+                : undefined
+            return {
+              format,
+              ...(g['apiKeyType'] === 'api_key' ? { apiKeyType: 'api_key' as const } : {}),
+              baseUrl,
+              apiKey,
+              ...(typeof g['proxyUrl'] === 'string' && (g['proxyUrl'] as string).trim() !== ''
+                ? { proxyUrl: (g['proxyUrl'] as string).trim() }
+                : {}),
+              ...(slotModels !== undefined ? { slotModels } : {})
+            }
+          })()
+        : undefined
+    const source = o['providerSource']
+    const defModel = o['defaultModel']
+    const m1m = o['models1M']
+    const dis = o['disabledModels']
+    return {
+      id: typeof o['id'] === 'string' ? o['id'] : '',
+      name,
+      cli,
+      permissionMode,
+      contextWindowTokens:
+        typeof o['contextWindowTokens'] === 'number' && Number.isFinite(o['contextWindowTokens'])
+          ? Math.round(o['contextWindowTokens'])
+          : 200_000,
+      ...(o['isDefault'] === true ? { isDefault: true } : {}),
+      ...(source === 'cc-switch' || source === 'custom' ? { providerSource: source } : {}),
+      ...(gateway !== undefined ? { gateway } : {}),
+      ...(typeof defModel === 'string' && defModel !== '' ? { defaultModel: defModel } : {}),
+      models,
+      ...(Array.isArray(m1m) && m1m.length > 0
+        ? { models1M: m1m.filter((m): m is string => typeof m === 'string' && m !== '') }
+        : {}),
+      ...(Array.isArray(dis) && dis.length > 0
+        ? { disabledModels: dis.filter((m): m is string => typeof m === 'string' && m !== '') }
+        : {})
+    }
+  }
+  ipcMain.handle(IpcChannels.PresetsList, async (_e, cid: unknown) => {
+    const c = asCid(cid)
+    if (c !== undefined) return readRemotePresets(ctx.connection, c)
+    // 本机首拉播种：缺 presets.json 才生成（providers/默认 agent/全局窗口 → 预置档案）
+    if (!ctx.presets.exists()) {
+      return ctx.presets.seedIfEmpty(
+        seedPresetsFrom(
+          ctx.providers.state(),
+          ctx.appSettings.get().defaultAgentId,
+          ctx.appSettings.get().contextWindowTokens ?? 200_000
+        )
+      )
+    }
+    return ctx.presets.state()
+  })
+  ipcMain.handle(IpcChannels.PresetsSave, async (_e, cid: unknown, raw: unknown) => {
+    const input = validatePresetInput(raw)
+    const c = asCid(cid)
+    if (c !== undefined) {
+      const record = await saveRemotePreset(ctx.connection, c, input)
+      await resyncRemotePresetProjection(c)
+      return record
+    }
+    const record = ctx.presets.save(input)
+    resyncLocalPresetProjection()
+    return record
+  })
+  ipcMain.handle(IpcChannels.PresetsRemove, async (_e, cid: unknown, id: unknown) => {
+    if (typeof id !== 'string' || id === '') {
+      throw new Error(translate(mainLanguage(), 'provider.errShape'))
+    }
+    const c = asCid(cid)
+    if (c !== undefined) {
+      await removeRemotePreset(ctx.connection, c, id)
+      await resyncRemotePresetProjection(c)
+      return
+    }
+    if (!ctx.presets.remove(id)) {
+      throw new Error(translate(mainLanguage(), 'preset.errNotFound', { id }))
+    }
+    resyncLocalPresetProjection()
+  })
+  ipcMain.handle(
+    IpcChannels.PresetsCopy,
+    async (_e, source: unknown, target: unknown, presetId: unknown): Promise<PresetAgentConfig> => {
+      const parseScope = (v: unknown): { kind: 'local' | 'remote'; id?: string } | null => {
+        if (typeof v !== 'object' || v === null) return null
+        const o = v as Record<string, unknown>
+        if (o['kind'] === 'local') return { kind: 'local' }
+        if (o['kind'] === 'remote' && typeof o['id'] === 'string' && o['id'] !== '')
+          return { kind: 'remote', id: o['id'] }
+        return null
+      }
+      const src = parseScope(source)
+      const dst = parseScope(target)
+      if (src === null || dst === null || typeof presetId !== 'string' || presetId === '') {
+        throw new Error(translate(mainLanguage(), 'provider.errShape'))
+      }
+      if (src.kind === dst.kind && src.id === dst.id) {
+        throw new Error(translate(mainLanguage(), 'provider.copySameScope'))
+      }
+      const state = src.kind === 'local' ? ctx.presets.state() : await readRemotePresets(ctx.connection, src.id!)
+      const origin = state.presets.find((p) => p.id === presetId)
+      if (origin === undefined) {
+        throw new Error(translate(mainLanguage(), 'preset.errNotFound', { id: presetId }))
+      }
+      // 剥 id（目标侧重分配防冲突）；isDefault 不跨作用域携带
+      const stripped: PresetAgentConfig = { ...origin, id: '', isDefault: undefined }
+      if (dst.kind === 'local') {
+        const record = ctx.presets.save(stripped)
+        resyncLocalPresetProjection()
+        return record
+      }
+      const record = await saveRemotePreset(ctx.connection, dst.id!, stripped)
+      await resyncRemotePresetProjection(dst.id!)
+      return record
+    }
+  )
+  ipcMain.handle(IpcChannels.CcSwitchRead, async (_e, cid: unknown): Promise<ClaudeCcSwitchView> => {
+    const c = asCid(cid)
+    if (c !== undefined) return readRemoteCcSwitchSettings(ctx.connection, c)
+    return readLocalCcSwitchSettings()
+  })
   ipcMain.handle(
     IpcChannels.TasksSetProvider,
     (_e, taskId: string, opts: { providerId?: string; model?: string; modelMode?: 'auto' | '' }) =>

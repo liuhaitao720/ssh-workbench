@@ -16,6 +16,7 @@ export function HandoffToast(): React.JSX.Element | null {
   const createFlow = useAppStore((s) => s.handoffCreateFlow)
   const snoozeFlow = useAppStore((s) => s.handoffSnoozeFlow)
   const compactFlow = useAppStore((s) => s.handoffCompactFlow)
+  const isAgy = useAppStore((s) => s.tasks.find((x) => x.id === hint?.taskId)?.agentId === 'agy')
 
   useEffect(() => {
     if (hint === null) return
@@ -68,14 +69,16 @@ export function HandoffToast(): React.JSX.Element | null {
         >
           {t('handoff.snooze')}
         </button>
-        <button
-          type="button"
-          className="btn small"
-          data-testid="handoff-compact"
-          onClick={() => act(() => compactFlow(hint.taskId))}
-        >
-          {t('handoff.compact')}
-        </button>
+        {!isAgy && (
+          <button
+            type="button"
+            className="btn small"
+            data-testid="handoff-compact"
+            onClick={() => act(() => compactFlow(hint.taskId))}
+          >
+            {t('handoff.compact')}
+          </button>
+        )}
       </span>
     </div>
   )

@@ -12,6 +12,7 @@ import type {
   ConnectionStateChangedEvent,
   CWBApi,
   CliOutputEvent,
+  ClaudeCcSwitchView,
   DiffFileDetail,
   DiffListResult,
   HandoffSuggestEvent,
@@ -21,6 +22,8 @@ import type {
   NotifyFailedEvent,
   NotifyOpenEvent,
   NotifySettingsView,
+  PresetAgentConfig,
+  PresetRegistryState,
   ProviderConfig,
   ProviderRegistryState,
   RemoteProxyConfig,
@@ -278,6 +281,17 @@ const api: CWBApi = {
     }>,
   copyProvider: (source, target, providerId) =>
     ipcRenderer.invoke(IpcChannels.ProvidersCopy, source, target, providerId) as Promise<ProviderConfig>,
+  // v2.6 预置 Agent（设置中心「预置 Agent」+ 新建任务卡片）
+  listPresets: (cid?: string) =>
+    ipcRenderer.invoke(IpcChannels.PresetsList, cid) as Promise<PresetRegistryState>,
+  savePreset: (preset, cid?: string) =>
+    ipcRenderer.invoke(IpcChannels.PresetsSave, cid, preset) as Promise<PresetAgentConfig>,
+  removePreset: (id, cid?: string) =>
+    ipcRenderer.invoke(IpcChannels.PresetsRemove, cid, id) as Promise<void>,
+  copyPreset: (source, target, presetId) =>
+    ipcRenderer.invoke(IpcChannels.PresetsCopy, source, target, presetId) as Promise<PresetAgentConfig>,
+  readCcSwitchSettings: (cid?: string) =>
+    ipcRenderer.invoke(IpcChannels.CcSwitchRead, cid) as Promise<ClaudeCcSwitchView>,
   // ── v2.0 远程文件管理 ──────────────────────────────────────────────
   listRemoteFiles: (cid, path?) =>
     ipcRenderer.invoke(IpcChannels.FilesList, cid, path) as Promise<FilesBrowseResult>,

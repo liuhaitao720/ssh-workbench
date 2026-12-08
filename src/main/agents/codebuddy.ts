@@ -130,10 +130,11 @@ export const codebuddyAdapter: AgentAdapter = {
 
   buildArgs(ctx: AgentSpawnArgsCtx): string[] {
     // CodeBuddy 无 -n/--name：任务名只存工作台元数据，不注入 CLI
+    // v2.6：permissionMode 仅 default/bypass 两档（UI 过滤）——bypass 等价旧 -y
     return [
       ...(ctx.resume === true ? ['--resume', ctx.sessionId] : ['--session-id', ctx.sessionId]),
       ...(ctx.model !== undefined && ctx.model !== '' ? ['--model', ctx.model] : []),
-      ...(ctx.skipPermissions === true ? ['-y'] : []),
+      ...(ctx.skipPermissions === true || ctx.permissionMode === 'bypass' ? ['-y'] : []),
       ...(ctx.settingsPath !== undefined && ctx.settingsPath !== ''
         ? ['--settings', ctx.settingsPath]
         : [])

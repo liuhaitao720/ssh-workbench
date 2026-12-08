@@ -64,6 +64,24 @@ export interface TaskRecord {
    */
   modelMode?: 'auto'
   /**
+   * 任务来源预置 Agent（v2.6 设计_预置 Agent 改版；PresetAgentConfig.id）。
+   * 仅元数据——resume 重新解析（预置已删时回退 providerId/agentId 旧链）。
+   */
+  presetId?: string
+  /**
+   * 任务权限模式（v2.6 预置 Agent 改版；缺省=undefined 走 skipPermissions 旧语义）。
+   * 'bypass' 等价旧 skipPermissions:true；'auto'/'plan' 仅 claude（--permission-mode）。
+   */
+  permissionMode?: PermissionMode
+  /** 任务生效上下文窗口（v2.6 预置带出；缺省=全局 uiSettings.contextWindowTokens） */
+  contextWindowTokens?: number
+  /**
+   * 外部 CLI 会话 ID（如 agy 由 CLI 自行生成的 conversationId，不同于 --project <taskId>）：
+   * 用于定位 ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl
+   * 以支撑用量观测、Token 治理、R1 冷回放防护与 handoff.md 交接。
+   */
+  externalSessionId?: string
+  /**
    * 任务状态（v0.3.2 三态跟踪）：
    * - running：PTY 运行中（UI 绿点+脉冲动画+运行时长）
    * - stopped：显式停止（灰点）
@@ -394,6 +412,8 @@ export interface AgentSpawnArgsCtx {
   /** true=恢复会话（buildResumeArgs），false/undefined=新会话（buildNewSessionArgs） */
   resume?: boolean
   skipPermissions?: boolean
+  /** v2.6 权限模式（bypass 等价 skipPermissions；auto/plan 仅 claude --permission-mode） */
+  permissionMode?: PermissionMode
   settingsPath?: string
   /** 会话固定模型（codebuddy 用 --model；claude 走 providerEnv 注入，P0 忽略此字段） */
   model?: string
@@ -733,6 +753,13 @@ export interface AppSettings {
    * 供 main 侧的托盘菜单与退出确认框取文案。缺省='zh'。
    */
   language?: 'zh' | 'en'
+  /**
+   * 界面主题三态（v2.6.1）：renderer 是权威（localStorage 'cwb-theme'），切换时同步到此。
+   * main 侧据此设 nativeTheme.themeSource——原生标题栏（DWM 绘制）与输入法候选框按
+   * Chromium 上报的深色模式上色，仅换 renderer CSS 系统感知不到。缺省不落键
+   * （消费点回 'dark'，与 renderer loadTheme 缺省一致）。
+   */
+  uiTheme?: 'dark' | 'light' | 'system'
   /* ── v2.0 远程文件管理（下载落位；确认单：目录/方式/按连接分档）────── */
   /** 下载根目录（空串=默认「系统下载目录/SSH Workbench」） */
   downloadDir?: string
@@ -840,6 +867,14 @@ export interface CreateTaskOptions {
   agentId?: AgentId
   /** 传 true 时 spawn 附加 --dangerously-skip-permissions（缺省=关闭，安全默认） */
   skipPermissions?: boolean
+  /**
+   * v2.6 预置 Agent：按预置档案创建（预置带出 agentId/权限模式/模型/网关/上下文窗口）。
+   * main 侧解析：agentId=preset.cli；claude+自定义网关→providerId=预置 id（投影链）；
+   * 预置已删/不可用时回退 opts.agentId（缺省 claude），不阻断创建。
+   */
+  presetId?: string
+  /** v2.6 权限模式（预置带出、任务内可改；映射见 pty-manager buildNewSessionArgs） */
+  permissionMode?: PermissionMode
   /** v1.4 任务指定 provider（ProviderConfig.id；缺省=默认 provider） */
   providerId?: string
   /** v1.4 任务指定模型（缺省=provider.defaultModel） */
@@ -902,6 +937,78 @@ export interface ProviderRegistryState {
   providers: ProviderConfig[]
   /** 默认（当前）provider；未配置任何默认时缺省（任务与全局回退：不注入，行为与 v1.3 前一致） */
   defaultProviderId?: string
+}
+
+// ── v2.6 预置 Agent（设计 design/multi-agent-orchestration-v1.html v4 确认版）──────
+
+/** 权限模式（预置带出 + 新建任务可临时改）：bypass 等价旧 skipPermissions；auto/plan 仅 claude */
+export type PermissionMode = 'default' | 'auto' | 'plan' | 'bypass'
+
+/**
+ * 预置 Agent 档案：把「底层 CLI + 权限模式 + 模型 + 网关 + 上下文窗口」打包为一个
+ * 可直接选用的档案（设置中心「预置 Agent」维护，新建任务弹窗卡片直选）。
+ *
+ * 存储口径：本机 userData/presets.json；远程连接存 VM `~/.cwb/presets.json`
+ * （与 providers 同款 SSH read-modify-write）。claude+自定义网关的预置在保存时
+ * **投影**到 providers.json（同 id 镜像）——spawn 注入/1M 后缀/档位映射/代理/探测
+ * 全链路复用 provider 既有通道，预置层只做编排（不另起解析链）。
+ */
+export interface PresetAgentConfig {
+  /** uuid（保存时 id 空串=新增，照 ProviderConfig 先例） */
+  id: string
+  /** 显示名（预置列表/新建任务卡片） */
+  name: string
+  /** 底层 CLI 引擎 */
+  cli: AgentId
+  /** 默认权限模式（claude 四档；codebuddy/agy 仅 default/bypass——UI 侧按 CLI 过滤） */
+  permissionMode: PermissionMode
+  /** 上下文窗口 token 数（10K~2M；TokenGovernor 任务级窗口来源） */
+  contextWindowTokens: number
+  /** 设为新建任务默认预置（全库最多一个为 true；保存时互斥归一） */
+  isDefault?: boolean
+  /** claude 专属：cc-switch=自动读 ~/.claude/settings.json 不注入；custom=自带网关（投影 provider） */
+  providerSource?: 'cc-switch' | 'custom'
+  /**
+   * 自定义网关连接字段（claude+custom 时有效；=ProviderConfig 去 name/models 的连接面）。
+   * baseUrl 为空视作未配置（任务创建回退不注入）。
+   */
+  gateway?: {
+    format: 'anthropic' | 'openai'
+    apiKeyType?: 'auth_token' | 'api_key'
+    baseUrl: string
+    apiKey: string
+    proxyUrl?: string
+    slotModels?: ProviderConfig['slotModels']
+  }
+  /** 默认模型（新建任务弹窗预选；空=跟随 cc-switch / CLI 默认） */
+  defaultModel?: string
+  /** 已知模型全量列表（编辑表格逐行显示；行内「启用」勾选由 disabledModels 反向表达） */
+  models: string[]
+  /** 停用的模型（不在 models 内的行不存在；停用行仅表格可见，不出现在新建任务下拉） */
+  disabledModels?: string[]
+  /** 声明支持 1M 长上下文的模型（注入 [1m] 后缀；与 ProviderConfig.models1M 同语义） */
+  models1M?: string[]
+}
+
+/** presets 持久化整体状态【presets.json / ~/.cwb/presets.json 的文件形状】 */
+export interface PresetRegistryState {
+  presets: PresetAgentConfig[]
+}
+
+/**
+ * Claude CLI「使用 cc-switch 配置」模式的只读视图（design v4：cc-switch 模式
+ * 零冗余录入，仅展示 ~/.claude/settings.json 当前生效状态）。authStatus 只报
+ * 配置与否，不回传密钥明文（凭据红线）。
+ */
+export interface ClaudeCcSwitchView {
+  ok: boolean
+  /** ~/.claude/settings.json 不存在/损坏 → ok:false */
+  error?: string
+  baseUrl?: string
+  /** authStatus：env 里配了 ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY（只报形态，不回明文） */
+  authType?: 'auth_token' | 'api_key'
+  model?: string
+  slots?: { opus?: string; sonnet?: string; haiku?: string; fable?: string }
 }
 
 export interface RemoveTaskOptions {
@@ -1230,6 +1337,18 @@ export interface CWBApi {
   probeProviderModels(id: string, cid?: string): Promise<{ ok: boolean; models?: string[]; error?: string }>
   /** v1.7.0 provider 跨作用域复制（源/目标：{kind:'local'} 或 {kind:'remote',id:连接id}；源侧重分配 id） */
   copyProvider(source: { kind: 'local' } | { kind: 'remote'; id: string }, target: { kind: 'local' } | { kind: 'remote'; id: string }, providerId: string): Promise<ProviderConfig>
+
+  // ── v2.6 预置 Agent（设置中心「预置 Agent」+ 新建任务卡片；cid 缺省=本机）──
+  /** 全部预置档案（首拉缺库时按现有 providers/defaultAgentId 一次性播种） */
+  listPresets(cid?: string): Promise<PresetRegistryState>
+  /** 新增/编辑预置（id 空串=新增）；claude+custom 同步投影 providers.json */
+  savePreset(preset: PresetAgentConfig, cid?: string): Promise<PresetAgentConfig>
+  /** 删除预置（同步清除投影 provider）；不存在返回错误 */
+  removePreset(id: string, cid?: string): Promise<void>
+  /** 预置跨作用域复制（「复制到远程…」；目标侧重分配 id，isDefault 不带） */
+  copyPreset(source: { kind: 'local' } | { kind: 'remote'; id: string }, target: { kind: 'local' } | { kind: 'remote'; id: string }, presetId: string): Promise<PresetAgentConfig>
+  /** cc-switch 模式只读视图：读 ~/.claude/settings.json（本机或 VM 侧） */
+  readCcSwitchSettings(cid?: string): Promise<ClaudeCcSwitchView>
   /* ── v2.0 远程文件管理 ──────────────────────────────────────────── */
   /** 目录清单（缺省=远端 home；realpath 解析后返回） */
   listRemoteFiles(cid: string, path?: string): Promise<FilesBrowseResult>

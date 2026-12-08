@@ -3,7 +3,6 @@ import { useAppStore } from '../store'
 import type { SettingsSectionId } from '../store'
 import { useEscapeClose } from '../hooks/useEscapeClose'
 import { ConnectionsSection } from './ConnectionsSettings'
-import { AgentSettings } from './AgentSettings'
 import { SettingsScopeBar } from './SettingsScopeBar'
 import { SkillsSection } from './SkillsSection'
 import { DesktopNotifySettings } from './DesktopNotifySettings'
@@ -25,6 +24,7 @@ import type { ConfirmPromptState } from './settings/SettingsPrimitives'
 import { GeneralSection } from './settings/GeneralSection'
 import { ProvidersSection } from './settings/ProvidersSection'
 import type { ProviderIntent } from './settings/ProvidersSection'
+import { PresetAgentsSection } from './settings/PresetAgentsSection'
 import { CliSection } from './settings/CliSection'
 import { ProxySection } from './settings/ProxySection'
 import { NotifySection } from './settings/NotifySection'
@@ -97,6 +97,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   // ── 模型服务 ──
   const [providerState, setProviderState] = useState<ProviderRegistryState>({ providers: [] })
   const [providerIntent, setProviderIntent] = useState<ProviderIntent>(null)
+
+  // ── v2.6 预置 Agent（左栏摘要=默认预置名；节内容见 PresetAgentsSection） ──
+  const [defaultPresetName, setDefaultPresetName] = useState('')
 
   // ── 代理 ──
   const [proxyStatus, setProxyStatus] = useState<LocalProxyStatus | null>(null)
@@ -214,6 +217,16 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       })
       .catch(() => {})
 
+    // v2.6 预置摘要：默认预置名（失败回退 defaultAgentId 文案）
+    window.cwb
+      .listPresets(scopeCid)
+      .then((s) => {
+        if (!alive) return
+        const def = s.presets.find((p) => p.isDefault === true) ?? s.presets[0]
+        setDefaultPresetName(def?.name ?? '')
+      })
+      .catch(() => {})
+
     if (isLocalScope) {
       window.cwb
         .getInstalledMonoFonts()
@@ -327,11 +340,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         ? t('settings.cliStateNotInstalled')
         : t('common.detecting'),
     agents:
-      defaultAgentId === 'codebuddy'
-        ? 'CodeBuddy'
-        : defaultAgentId === 'agy'
-          ? 'Antigravity'
-          : 'Claude Code',
+      defaultPresetName !== ''
+        ? defaultPresetName
+        : defaultAgentId === 'codebuddy'
+          ? 'CodeBuddy'
+          : defaultAgentId === 'agy'
+            ? 'Antigravity'
+            : 'Claude Code',
     proxy: isLocalScope
       ? proxyStatus === null
         ? ''
@@ -470,8 +485,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {/* 桌面提醒为本机设置，远程未连接时仍位于 LockedGate 之外保持可用 */}
             {activeSection === 'notify' && <DesktopNotifySettings isLocalScope={isLocalScope} />}
 
-            {activeSection === 'agents' && (
-              <AgentSettings
+            {/* v2.6：预置 Agent 双子页签（档案编辑 + 内嵌 CLI 环境治理）；
+                未连接的远程作用域走 LockedGate（与其他节同口径） */}
+            {activeSection === 'agents' && (sectionLocked ? (
+              <LockedGate />
+            ) : (
+              <PresetAgentsSection
                 isLocalScope={isLocalScope}
                 connectionId={scopeCid}
                 onOpenSection={(id) => setActiveSection(id)}
@@ -485,8 +504,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   setActiveSection('providers')
                 }}
                 onDetectModels={() => setActiveSection('providers')}
+                requestConfirm={setConfirmPrompt}
               />
-            )}
+            ))}
 
             {activeSection === 'proxy' && (sectionLocked ? (
               <LockedGate />

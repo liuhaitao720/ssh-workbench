@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification } from 'electron'
+import { app, BrowserWindow, Menu, nativeTheme, Notification } from 'electron'
 import { execFile, execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -44,7 +44,7 @@ import {
   type ProbeModifier,
   type ProbePageState
 } from './probe-keys'
-import type { TaskRecord } from '../shared/types'
+import type { AppSettings, TaskRecord } from '../shared/types'
 import { versionProbeCommand } from './platform'
 import { initSingleInstance } from './single-instance'
 import { createSshConnectionStack } from './ssh'
@@ -195,6 +195,37 @@ if (process.platform === 'linux' && process.env['CWB_OZONE'] === 'x11') {
 // 降级为应用内面（OA-1；确认单 §10 #4 实机验证）。
 if (process.platform === 'win32') {
   app.setAppUserModelId(WIN_APP_USER_MODEL_ID)
+}
+
+/**
+ * v2.6.1 Windows 文字乱码修正（用户实机：整窗文字错乱、拖拽缩放窗口后恢复、稍后
+ * 复发——缩放强制全量重绘可恢复 = GPU 合成缓存损坏类病灶，非数据/字体编码问题）。
+ * disable-gpu-compositing 改软件合成绕开损坏的合成缓存，同时保留 GPU 栅格化与终端
+ * WebGL 渲染器（v1.0.8 中文对齐补丁不受影响）。CWB_GPU_FIX=full 追加全禁硬件加速
+ * （WebGL 上下文创建失败，终端回落 DOM 渲染器——仅排查用）；CWB_GPU_FIX=0 关闭
+ * 本修正恢复旧行为供对照。
+ */
+if (process.platform === 'win32' && process.env['CWB_GPU_FIX'] !== '0') {
+  if (process.env['CWB_GPU_FIX'] === 'full') {
+    app.disableHardwareAcceleration()
+  } else {
+    app.commandLine.appendSwitch('disable-gpu-compositing')
+  }
+}
+
+// ── v2.6.1 浅色模式标题栏/输入法候选框跟随（AppSettings.language 同步先例）────
+// 窗口用原生边框：标题栏由 Windows DWM 绘制，输入法候选框也按 Chromium 上报的深色
+// 模式（nativeTheme.shouldUseDarkColors → DWMWA_USE_IMMERSIVE_DARK_MODE）上色。
+// 此前 themeSource 维持缺省 'system' 只跟系统——程序内换肤仅改 renderer CSS，系统
+// 感知不到，深色系统下浅色界面仍配黑标题栏/黑候选框。启动先于首窗应用持久值避免
+// 标题栏先黑后闪；运行中由 onAppSettingsChanged 随设置变更刷新。缺省回 'dark'
+// （与 renderer loadTheme 缺省一致；读的是 ipc.ts settingsFile 同一文件）。
+try {
+  const raw = JSON.parse(readFileSync(join(app.getPath('userData'), 'settings.json'), 'utf8')) as Record<string, unknown>
+  const t = raw['uiTheme']
+  nativeTheme.themeSource = t === 'light' || t === 'dark' || t === 'system' ? t : 'dark'
+} catch {
+  nativeTheme.themeSource = 'dark'
 }
 
 // ── 单实例锁（v1.0.7；锁键=userData，故在 userData 注入之后） ──────────
@@ -1575,6 +1606,12 @@ app.whenReady().then(async () => {
   // v1.2.0 语言变更：托盘菜单/退出确认文案随 AppSettings.language 刷新
   // （appSettings 变更已写入 language.ts 的进程级语言，这里只需令托盘重建菜单）
   const syncTrayLanguage = (): void => trayHandle?.setLanguage(mainLanguage())
+  // v2.6.1 主题变更旁路：renderer 切主题经 setAppSettings({uiTheme}) 到此——
+  // nativeTheme.themeSource 实时翻转，DWM 标题栏/输入法候选框即刻跟随（无需重启）
+  const onAppSettingsChanged = (s: AppSettings): void => {
+    syncTrayLanguage()
+    nativeTheme.themeSource = s.uiTheme ?? 'dark'
+  }
   // v2.3.0（装配点 A-5）：两处调用都接 onAttentionChange（托盘计数 / 标题前缀）与 desktopNotify
   // （冒烟 / 探针路径下不注入通知工厂——通知器未注入即不发，见 desktopNotifyDeps）
   currentCtx = registerIpcHandlers(
@@ -1589,7 +1626,7 @@ app.whenReady().then(async () => {
           }),
           onPtyData: sink.onPtyData,
           onTaskUpdate: refreshTrayCount,
-          onSettingsChange: syncTrayLanguage,
+          onSettingsChange: onAppSettingsChanged,
           onAttentionChange,
           desktopNotify: desktopNotifyDeps()
         })
@@ -1600,7 +1637,7 @@ app.whenReady().then(async () => {
             onLog: broadcastRemoteServerLog
           }),
           onTaskUpdate: refreshTrayCount,
-          onSettingsChange: syncTrayLanguage,
+          onSettingsChange: onAppSettingsChanged,
           onAttentionChange,
           desktopNotify: desktopNotifyDeps()
         })

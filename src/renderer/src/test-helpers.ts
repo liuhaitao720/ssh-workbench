@@ -17,6 +17,7 @@ import type { ConnectionTestResult,
   NotifyFailedEvent,
   NotifyOpenEvent,
   ProjectRecord,
+  PresetAgentConfig,
   ProviderConfig,
   PtyDataEvent,
   RemoteProxyConfig,
@@ -103,7 +104,29 @@ export function makeTask(t: Partial<TaskRecord> = {}): TaskRecord {
     ...(t.agentId !== undefined && t.agentId !== '' ? { agentId: t.agentId } : {}),
     ...(t.providerId !== undefined && t.providerId !== '' ? { providerId: t.providerId } : {}),
     ...(t.model !== undefined && t.model !== '' ? { model: t.model } : {}),
-    ...(t.modelMode === 'auto' ? { modelMode: 'auto' as const } : {})
+    ...(t.modelMode === 'auto' ? { modelMode: 'auto' as const } : {}),
+    // v2.6 预置（Partial 里给什么带什么——undefined 不落键）
+    ...(t.presetId !== undefined && t.presetId !== '' ? { presetId: t.presetId } : {}),
+    ...(t.permissionMode !== undefined ? { permissionMode: t.permissionMode } : {}),
+    ...(t.contextWindowTokens !== undefined ? { contextWindowTokens: t.contextWindowTokens } : {})
+  }
+}
+
+/** v2.6 预置 Agent 档案工厂（设置中心/新建任务用例的数据源） */
+export function makePreset(p: Partial<PresetAgentConfig> = {}): PresetAgentConfig {
+  idCounter += 1
+  return {
+    id: p.id ?? `preset-${idCounter}`,
+    name: p.name ?? `预置${idCounter}`,
+    cli: p.cli ?? 'claude',
+    permissionMode: p.permissionMode ?? 'default',
+    contextWindowTokens: p.contextWindowTokens ?? 200_000,
+    ...(p.isDefault !== undefined ? { isDefault: p.isDefault } : {}),
+    ...(p.providerSource !== undefined ? { providerSource: p.providerSource } : {}),
+    ...(p.gateway !== undefined ? { gateway: p.gateway } : {}),
+    ...(p.defaultModel !== undefined ? { defaultModel: p.defaultModel } : {}),
+    models: p.models ?? [],
+    ...(p.models1M !== undefined ? { models1M: p.models1M } : {})
   }
 }
 
@@ -183,6 +206,8 @@ export function installCwbMock(
     tasks?: TaskRecord[]
     providers?: ProviderConfig[]
     defaultProviderId?: string
+    /** v2.6 预置 Agent（设置中心/新建任务；缺省=按 provider 播种的一条 cc-switch 档案） */
+    presets?: PresetAgentConfig[]
     /** S6：连接档案（侧栏服务器节点/注册对话框数据源） */
     connections?: ConnectionRecord[]
     /** S6：getAppSettings 返回的持久化键（sidebarWidth 等；与默认值浅合并） */
@@ -366,6 +391,50 @@ export function installCwbMock(
     clipboardWriteText: vi.fn(async () => undefined),
     probeProviderModels: vi.fn(async (_id: string) => ({ ok: true, models: ['glm-4.6'] })),
     probeProviderModelsDraft: vi.fn(async () => ({ ok: true, models: ['glm-4.6'] })),
+    // v2.6 预置 Agent（缺省=cc-switch 单档案 + 平台两档，保新建任务弹窗有卡可选）
+    listPresets: vi.fn(async () => ({
+      presets:
+        opts.presets ?? [
+          {
+            id: 'preset-cc-switch',
+            name: 'Claude (跟随 cc-switch)',
+            cli: 'claude',
+            permissionMode: 'default',
+            contextWindowTokens: 200_000,
+            providerSource: 'cc-switch',
+            isDefault: true,
+            models: []
+          },
+          {
+            id: 'preset-codebuddy',
+            name: 'CodeBuddy 编码主力',
+            cli: 'codebuddy',
+            permissionMode: 'default',
+            contextWindowTokens: 200_000,
+            models: []
+          },
+          {
+            id: 'preset-agy',
+            name: 'Antigravity (AGY)',
+            cli: 'agy',
+            permissionMode: 'default',
+            contextWindowTokens: 200_000,
+            models: []
+          }
+        ]
+    })),
+    savePreset: vi.fn(async (p: PresetAgentConfig) => p),
+    removePreset: vi.fn(async () => {}),
+    copyPreset: vi.fn(async (_s: unknown, _t: unknown, presetId: string) =>
+      makePreset({ id: presetId })
+    ),
+    readCcSwitchSettings: vi.fn(async () => ({
+      ok: true,
+      baseUrl: 'https://api.example-gateway.com/anthropic',
+      authType: 'auth_token' as const,
+      model: 'glm-5.0',
+      slots: { opus: 'glm-5.0', sonnet: 'glm-5.0', haiku: 'glm-4.5-air' }
+    })),
     setTaskProvider: vi.fn(async (_taskId: string, opts: { providerId?: string; model?: string }) =>
       makeTask({ providerId: opts.providerId, model: opts.model })
     ),
