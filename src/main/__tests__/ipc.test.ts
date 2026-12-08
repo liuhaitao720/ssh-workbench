@@ -190,8 +190,10 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
   beforeEach(() => {
     h.tempDir = mkdtempSync(join(tmpdir(), 'cwb-ipc-'))
     process.env['CWB_HOOK_SETTINGS_DIR'] = settingsDir()
-    // v0.5③ skills 用户级根注入缝（防扫描真实 ~/.claude/skills）
+    // v0.5③ skills 用户级根注入缝（防扫描真实 ~/.claude/skills、~/.codebuddy/skills、~/.agents/skills）
     process.env['CWB_SKILLS_USER_ROOT'] = join(h.tempDir, 'skills-user')
+    process.env['CWB_CODEBUDDY_SKILLS_USER_ROOT'] = join(h.tempDir, 'skills-codebuddy')
+    process.env['CWB_AGY_SKILLS_USER_ROOT'] = join(h.tempDir, 'skills-agy')
     // v1.2.0 skill 市场根注入缝（防读真实 ~/.claude/plugins）
     process.env['CWB_SKILL_MARKET_HOME'] = join(h.tempDir, 'market-home')
     h.handleCalls.length = 0
@@ -205,6 +207,8 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
   afterEach(() => {
     delete process.env['CWB_HOOK_SETTINGS_DIR']
     delete process.env['CWB_SKILLS_USER_ROOT']
+    delete process.env['CWB_CODEBUDDY_SKILLS_USER_ROOT']
+    delete process.env['CWB_AGY_SKILLS_USER_ROOT']
     delete process.env['CWB_SKILL_MARKET_HOME']
     rmSync(h.tempDir, { recursive: true, force: true })
   })
@@ -1156,6 +1160,27 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
       name: 'proj-only',
       projectId: proj.id
     })
+  })
+
+  it('SkillsList / SkillsImport：agy 按默认 ~/.agents/skills 分源，不混入 claude', async () => {
+    const srcDir = join(h.tempDir, 'src-agy-skill')
+    mkdirSync(srcDir, { recursive: true })
+    writeFileSync(join(srcDir, 'SKILL.md'), '---\nname: agy-only\ndescription: AGY 技能\n---\n')
+
+    const imported = await invoke<SkillInfo>(
+      IpcChannels.SkillsImport,
+      undefined,
+      srcDir,
+      { scope: 'user' },
+      'agy'
+    )
+    expect(imported.name).toBe('agy-only')
+    expect(imported.dir).toBe(join(h.tempDir, 'skills-agy', 'src-agy-skill'))
+
+    const agyList = await invoke<SkillInfo[]>(IpcChannels.SkillsList, undefined, 'agy')
+    const claudeList = await invoke<SkillInfo[]>(IpcChannels.SkillsList, undefined, 'claude')
+    expect(agyList.map((s) => s.name)).toEqual(['agy-only'])
+    expect(claudeList).toEqual([])
   })
 
   // ── v1.2.1 插件 skill（用户报障：市场装完列表里没有）───────────────────

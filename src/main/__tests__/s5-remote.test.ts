@@ -575,6 +575,12 @@ describe('S5 L2：skills/市场远端读 + 远程上下文路由（6.1=a）', ()
       join(fixtureHome, '.codebuddy', 'skills', 'cb-only-skill', 'SKILL.md'),
       '---\nname: cb-only-skill\ndescription: VM 侧 CodeBuddy 技能\n---\n正文\n'
     )
+    // AGY 远端默认 skills 根（~/.agents/skills）
+    mkdirSync(join(fixtureHome, '.agents', 'skills', 'agy-only-skill'), { recursive: true })
+    writeFileSync(
+      join(fixtureHome, '.agents', 'skills', 'agy-only-skill', 'SKILL.md'),
+      '---\nname: agy-only-skill\ndescription: VM 侧 AGY 技能\n---\n正文\n'
+    )
     const installPath = join(fixtureHome, '.claude', 'plugins', 'cache', 'official', 'demo', '1.0.0')
     mkdirSync(join(installPath, 'skills', 'demo-skill'), { recursive: true })
     writeFileSync(
@@ -635,16 +641,20 @@ describe('S5 L2：skills/市场远端读 + 远程上下文路由（6.1=a）', ()
     })
   })
 
-  it('SkillsList 远程按 agent 分源：codebuddy 读 VM ~/.codebuddy/skills（不再与 claude 同清单）', async () => {
+  it('SkillsList 远程按 agent 分源：codebuddy 读 VM ~/.codebuddy/skills，agy 读 VM ~/.agents/skills', async () => {
     const claude = await invoke<SkillInfo[]>(IpcChannels.SkillsList, savedId, 'claude')
     const codebuddy = await invoke<SkillInfo[]>(IpcChannels.SkillsList, savedId, 'codebuddy')
+    const agy = await invoke<SkillInfo[]>(IpcChannels.SkillsList, savedId, 'agy')
     expect(claude.some((s) => s.name === 'sentinel-skill')).toBe(true)
     expect(claude.some((s) => s.name === 'cb-only-skill')).toBe(false)
+    expect(claude.some((s) => s.name === 'agy-only-skill')).toBe(false)
     expect(codebuddy.map((s) => s.name)).toEqual(['cb-only-skill'])
     expect(codebuddy[0]?.dir).toBe(`${fixtureHome}/.codebuddy/skills/cb-only-skill`)
+    expect(agy.map((s) => s.name)).toEqual(['agy-only-skill'])
+    expect(agy[0]?.dir).toBe(`${fixtureHome}/.agents/skills/agy-only-skill`)
   })
 
-  it('copyRemoteSkillFolder：VM 侧复制 skill（源=VM 路径）到 ~/.codebuddy/skills', async () => {
+  it('copyRemoteSkillFolder：VM 侧复制 skill（源=VM 路径）到 ~/.codebuddy/skills 与 ~/.agents/skills', async () => {
     const src = `${fixtureHome}/.claude/skills/vm-copy-src`
     mkdirSync(src, { recursive: true })
     writeFileSync(join(src, 'SKILL.md'), '---\nname: vm-copy-src\n---\n正文\n')
@@ -652,6 +662,10 @@ describe('S5 L2：skills/市场远端读 + 远程上下文路由（6.1=a）', ()
     expect(dest).toBe(`${fixtureHome}/.codebuddy/skills/vm-copy-src`)
     expect(existsSync(join(dest, 'SKILL.md'))).toBe(true)
     await expect(copyRemoteSkillFolder(mock.conn, 'c1', src, 'codebuddy')).rejects.toThrow()
+
+    const destAgy = await copyRemoteSkillFolder(mock.conn, 'c1', src, 'agy')
+    expect(destAgy).toBe(`${fixtureHome}/.agents/skills/vm-copy-src`)
+    expect(existsSync(join(destAgy, 'SKILL.md'))).toBe(true)
   })
 
   it('SkillsImport 远程 codebuddy：上传到 VM ~/.codebuddy/skills', async () => {

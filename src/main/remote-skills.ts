@@ -1,7 +1,18 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import type { SkillAgentId } from '../shared/types'
 import type { ConnectionManager } from './ssh/connection-manager'
 import { posixQuote } from './cli-runner'
+
+const REMOTE_SKILLS_REL_DIR: Record<SkillAgentId, string> = {
+  claude: '.claude/skills',
+  codebuddy: '.codebuddy/skills',
+  agy: '.agents/skills'
+}
+
+function remoteSkillsRoot(home: string, agentId: SkillAgentId): string {
+  return `${home}/${REMOTE_SKILLS_REL_DIR[agentId]}`
+}
 
 /**
  * v1.7.0 远程 Skills 写通道（用户指令：本机和远程的 skill 安装管理都移植到设置页）：
@@ -85,10 +96,10 @@ export async function importRemoteSkillFolder(
   mgr: ConnectionManager,
   cid: string,
   localDir: string,
-  agentId: 'claude' | 'codebuddy' = 'claude'
+  agentId: SkillAgentId = 'claude'
 ): Promise<string> {
   const home = await remoteHome(mgr, cid)
-  const root = agentId === 'codebuddy' ? `${home}/.codebuddy/skills` : `${home}/.claude/skills`
+  const root = remoteSkillsRoot(home, agentId)
   const dest = `${root}/${basename(localDir)}`
   await uploadDirRemote(mgr, cid, localDir, dest)
   return dest
@@ -102,10 +113,10 @@ export async function copyRemoteSkillFolder(
   mgr: ConnectionManager,
   cid: string,
   remoteSrcDir: string,
-  agentId: 'claude' | 'codebuddy' = 'claude'
+  agentId: SkillAgentId = 'claude'
 ): Promise<string> {
   const home = await remoteHome(mgr, cid)
-  const root = agentId === 'codebuddy' ? `${home}/.codebuddy/skills` : `${home}/.claude/skills`
+  const root = remoteSkillsRoot(home, agentId)
   const dest = `${root}/${basename(remoteSrcDir)}`
   const cmd =
     `test -d ${posixQuote(remoteSrcDir)} && test ! -e ${posixQuote(dest)} && ` +

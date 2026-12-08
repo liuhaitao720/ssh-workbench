@@ -28,6 +28,7 @@ import type {
   RemoteServerLogEvent,
   RemoveTaskOptions,
   StopTaskOptions,
+  SkillAgentId,
   SkillInfo,
   TaskActivityEvent,
   TaskAttentionEvent,
@@ -346,6 +347,8 @@ export interface AppContext {
   readonly skills: SkillsStore
   /** v2.4.2 Skills 矩阵：CodeBuddy 用户级 skills（无插件来源） */
   readonly skillsCodebuddy: SkillsStore
+  /** 按 CLI 引擎索引的 SkillsStore（claude / codebuddy / agy） */
+  readonly skillsByAgent: Record<SkillAgentId, SkillsStore>
   /** v0.5③ CLI 命令执行器（独立隐藏 PTY，输出走 cwb:event:cli-output） */
   readonly cli: CliRunner
   /** v1.2.0 skill 市场（读本机 marketplace 目录；联网由 CLI 自身完成） */
@@ -1219,20 +1222,35 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
 
   // v0.5③ skill 管理（只读扫描用户级+项目级；v1.2.1 增加插件级；移除走回收站+realpath 归属校验）
   const pluginSkills = new PluginSkills(skillMarketHome ? { home: () => skillMarketHome } : {})
-  // S5：远程项目目录在 VM——本机 fs 扫描其 .claude/skills 无意义（开发机同路径会读到
+  // S5：远程项目目录在 VM——本机 fs 扫描其 skills 无意义（开发机同路径会读到
   // 错误一侧），本机扫描只含本地项目；远程上下文的 skills 展示走 SkillsStore.listRemote
+  const localProjects = (): ReadonlyArray<{ id: string; dir: string }> =>
+    projects.list().filter((p) => p.connectionId === undefined || p.connectionId === '')
   const skills = new SkillsStore({
-    projects: () =>
-      projects.list().filter((p) => p.connectionId === undefined || p.connectionId === ''),
+    projects: localProjects,
     pluginSkills
   })
-  // v2.4.2 Skills 矩阵：CodeBuddy 无插件机制，只读 ~/.codebuddy/skills
+  // v2.4.2 Skills 矩阵：CodeBuddy 无插件机制，读 ~/.codebuddy/skills（及本地项目 .codebuddy/skills）
   const codebuddySkills = new SkillsStore({
-    userRoot: () => join(homedir(), '.codebuddy', 'skills'),
-    projects: () => [],
+    userRoot: () => process.env['CWB_CODEBUDDY_SKILLS_USER_ROOT'] ?? join(homedir(), '.codebuddy', 'skills'),
+    projects: localProjects,
+    projectRelDir: '.codebuddy/skills',
     plugins: false,
     remoteSkillsDir: '.codebuddy/skills'
   })
+  // agy 默认用户级 skills 在 ~/.agents/skills（无 Claude 插件机制）
+  const agySkills = new SkillsStore({
+    userRoot: () => process.env['CWB_AGY_SKILLS_USER_ROOT'] ?? join(homedir(), '.agents', 'skills'),
+    projects: localProjects,
+    projectRelDir: '.agents/skills',
+    plugins: false,
+    remoteSkillsDir: '.agents/skills'
+  })
+  const skillsByAgent: Record<SkillAgentId, SkillsStore> = {
+    claude: skills,
+    codebuddy: codebuddySkills,
+    agy: agySkills
+  }
 
   // v0.5③ CLI 命令执行器：独立隐藏 PTY，输出仅走 cwb:event:cli-output（不进 PtyData/noteBytes）
   const cli = new CliRunner({
@@ -1867,6 +1885,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     activity,
     skills,
     skillsCodebuddy: codebuddySkills,
+    skillsByAgent,
     cli,
     skillMarket,
     pluginSkills,
@@ -3221,21 +3240,23 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
   ipcMain.handle(IpcChannels.TasksImportFromSessions, (_e, projectId: string) =>
     ctx.importTasksFromSessions(projectId)
   )
+  const resolveSkillAgent = (agentId: unknown): SkillAgentId =>
+    agentId === 'codebuddy' || agentId === 'agy' ? agentId : 'claude'
+
   // v0.5③ skills（SkillInfo 归 renderer 弹窗消费；removeSkill 的归属校验在 main）。
-  // S5 6.1=a：远程上下文（活跃连接）展示 VM 侧 ~/.claude/skills+插件清单
+  // S5 6.1=a：远程上下文（活跃连接）展示 VM 侧对应 agent 的 skills 清单
   // （listRemote；读失败返回空——不回落本机数据防跨机混淆）。
   ipcMain.handle(IpcChannels.SkillsList, async (_e, cid: unknown, agentId?: unknown) => {
+    const store = ctx.skillsByAgent[resolveSkillAgent(agentId)]
     const c = asCid(cid)
     if (c !== undefined) {
       try {
-        // v2.4.2：远程也按 agent 分源——claude 读 VM ~/.claude/skills，CodeBuddy 读 ~/.codebuddy/skills
-        const store = agentId === 'codebuddy' ? ctx.skillsCodebuddy : ctx.skills
         return await store.listRemote(ctx.connection, c)
       } catch {
         return [] // 连接中途掉线等——空清单（连接态另由侧栏呈现）
       }
     }
-    return agentId === 'codebuddy' ? ctx.skillsCodebuddy.list() : ctx.skills.list()
+    return store.list()
   })
   ipcMain.handle(
     IpcChannels.SkillsImport,
@@ -3248,14 +3269,14 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
       fromRemote?: unknown
     ) => {
       // v1.7.0 作用域化：cid 显式参数——远程=本机目录递归 SFTP 上传到 VM
-      // ~/.claude/skills/<basename>（project 范围远程不支持——VM 侧项目目录不归
+      // 对应 agent 的 skills/<basename>（project 范围远程不支持——VM 侧项目目录不归
       // 客户端管理，与本地语义对齐拒绝）；本机=原逻辑。
+      const targetAgent = resolveSkillAgent(agentId)
       const c = asCid(cid)
       if (c !== undefined) {
         if (target.scope !== 'user') {
           throw new Error(translate(mainLanguage(), 'skills.errRemoteWrite'))
         }
-        const targetAgent: 'claude' | 'codebuddy' = agentId === 'codebuddy' ? 'codebuddy' : 'claude'
         // 矩阵行内安装：源目录是 VM 侧路径 → VM 内复制；市场导入：源目录在本机 → SFTP 上传
         const dest =
           fromRemote === true
@@ -3268,18 +3289,22 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
           dir: dest
         } as SkillInfo
       }
-      return (agentId === 'codebuddy' ? ctx.skillsCodebuddy : ctx.skills).importSkillFolder(fromDir, target)
+      return ctx.skillsByAgent[targetAgent].importSkillFolder(fromDir, target)
     }
   )
   ipcMain.handle(IpcChannels.SkillsRemove, async (_e, cid: unknown, skill: SkillInfo) => {
     // v1.7.0 作用域化：远程=VM 侧 mv 到 ~/.claude/.skills-trash（客户端回收站
-    // 不适用 VM 路径——错侧）；本机=原回收站逻辑
+    // 不适用 VM 路径——错侧）；本机=按归属路由到对应 agent 的回收站逻辑
     const c = asCid(cid)
     if (c !== undefined) {
       await removeRemoteSkill(ctx.connection, c, skill.dir)
       return
     }
-    return ctx.skills.removeSkill(skill)
+    if (skill.source === 'plugin') {
+      return ctx.skills.removeSkill(skill)
+    }
+    const owner = Object.values(ctx.skillsByAgent).find((store) => store.ownsSkill(skill))
+    return (owner ?? ctx.skills).removeSkill(skill)
   })
   // v1.2.0 skill 市场：搜索只读本机目录；安装/刷新走 CLI 受控执行面（输出经 CliOutput 广播）。
   // S5 6.1/6.5：远程上下文读 VM 侧 marketplace 目录；安装/刷新经 SSH 远端执行。

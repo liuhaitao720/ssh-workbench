@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import type { SkillInfo, SkillMarketEntry, SkillMarketplaceInfo } from '../../../shared/types'
+import type { SkillAgentId, SkillInfo, SkillMarketEntry, SkillMarketplaceInfo } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { CliOutputView } from './CliOutputView'
 import { SettingsConfirmModal } from './settings/SettingsPrimitives'
 import type { ConfirmPromptState } from './settings/SettingsPrimitives'
+
+const SKILL_AGENTS: readonly SkillAgentId[] = ['claude', 'codebuddy', 'agy']
+const isSkillAgent = (v: string): v is SkillAgentId => v === 'claude' || v === 'codebuddy' || v === 'agy'
 
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -33,14 +36,17 @@ export function SkillsSection({ cid }: { cid?: string }) {
   const projects = useAppStore((s) => s.projects)
   const selectedProjectId = useAppStore((s) => s.selectedProjectId)
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null
+  const defaultAgentId = useAppStore((s) => s.uiSettings.defaultAgentId) ?? 'claude'
+  const fallbackAgent: SkillAgentId = isSkillAgent(defaultAgentId) ? defaultAgentId : 'claude'
 
   const [tab, setTab] = useState<SkillsTab>('installed')
 
-  const [skills, setSkills] = useState<SkillInfo[] | null>(null)
-  const [cbSkills, setCbSkills] = useState<SkillInfo[]>([])
+  const [configuredAgents, setConfiguredAgents] = useState<SkillAgentId[] | null>(null)
+  const configuredAgentsRef = useRef<SkillAgentId[] | null>(null)
+  const [skillsByAgent, setSkillsByAgent] = useState<Partial<Record<SkillAgentId, SkillInfo[]>>>({})
   const [listError, setListError] = useState('')
   const [scope, setScope] = useState<'user' | 'project'>('user')
-  const [importTarget, setImportTarget] = useState<'claude' | 'codebuddy' | 'both'>('claude')
+  const [importTarget, setImportTarget] = useState<SkillAgentId | 'all'>('claude')
   const [matrixBusy, setMatrixBusy] = useState<string | null>(null)
   const [matrixMsg, setMatrixMsg] = useState('')
   const [importing, setImporting] = useState(false)
@@ -62,33 +68,70 @@ export function SkillsSection({ cid }: { cid?: string }) {
   const [togglingPluginId, setTogglingPluginId] = useState<string | null>(null)
   const [confirmPrompt, setConfirmPrompt] = useState<ConfirmPromptState | null>(null)
 
-  const refresh = async () => {
+  const fetchSkillsMap = async (agents: SkillAgentId[]): Promise<Partial<Record<SkillAgentId, SkillInfo[]>>> => {
+    const pairs = await Promise.all(
+      agents.map(async (agent) => [agent, await window.cwb.listSkills(cid, agent)] as const)
+    )
+    return Object.fromEntries(pairs)
+  }
+
+  const refresh = async (agents = configuredAgentsRef.current): Promise<void> => {
+    if (agents === null || agents.length === 0) return
     try {
-      setSkills(await window.cwb.listSkills(cid, 'claude'))
-      setCbSkills(await window.cwb.listSkills(cid, 'codebuddy'))
+      setSkillsByAgent(await fetchSkillsMap(agents))
       setListError('')
     } catch (err) {
       setListError(errMsg(err))
     }
   }
 
-  // v2.4.2：技能 × Agent 矩阵（本机读两侧清单；远程 codebuddy 侧无清单则为空）
-  const matrixNames = [...new Set([...(skills ?? []), ...cbSkills].map((x) => x.name))].sort()
-  const skillOf = (name: string, agent: 'claude' | 'codebuddy'): SkillInfo | undefined =>
-    (agent === 'claude' ? (skills ?? []) : cbSkills).find((x) => x.name === name)
-  const mismatch = matrixNames.filter(
-    (name) => (skillOf(name, 'claude') === undefined) !== (skillOf(name, 'codebuddy') === undefined)
-  )
-  const installToAgent = async (name: string, agent: 'claude' | 'codebuddy'): Promise<void> => {
-    const source = skillOf(name, 'claude') ?? skillOf(name, 'codebuddy')
-    if (source === undefined || matrixBusy !== null) return
-    setMatrixBusy(`${name}→${agent}`)
+  // 按当前作用域已配置 CLI 动态计算矩阵（≥2 个 CLI 时展示矩阵；仅 1 个 CLI 时仅保留列表）
+  const activeAgents = configuredAgents ?? []
+  const showMatrix = activeAgents.length > 1
+  const skills: SkillInfo[] | null =
+    configuredAgents === null
+      ? null
+      : (() => {
+          const primary = configuredAgents[0]
+          const base = primary !== undefined ? (skillsByAgent[primary] ?? []) : []
+          if (configuredAgents.length <= 1) return base
+          const seen = new Set(base.map((s) => s.name))
+          const extra: SkillInfo[] = []
+          for (const agent of configuredAgents.slice(1)) {
+            for (const s of skillsByAgent[agent] ?? []) {
+              if (!seen.has(s.name)) {
+                seen.add(s.name)
+                extra.push(s)
+              }
+            }
+          }
+          return [...base, ...extra]
+        })()
+
+  const skillOf = (name: string, agent: SkillAgentId): SkillInfo | undefined =>
+    (skillsByAgent[agent] ?? []).find((x) => x.name === name)
+  const matrixNames = showMatrix
+    ? [...new Set(activeAgents.flatMap((a) => (skillsByAgent[a] ?? []).map((x) => x.name)))].sort()
+    : []
+  const mismatch = showMatrix
+    ? matrixNames.filter((name) => activeAgents.some((a) => skillOf(name, a) === undefined))
+    : []
+
+  const copySkillToAgent = async (name: string, agent: SkillAgentId): Promise<void> => {
+    const source = activeAgents.map((a) => skillOf(name, a)).find((s) => s !== undefined)
+    if (source === undefined) return
     setMatrixMsg(t('skills.matrixInstalling', { name, agent }))
+    // 远程作用域的源目录是 VM 路径——显式告知 main 走 VM 内复制，不从本机 fs 上传
+    await window.cwb.importSkillFolder(source.dir, { scope: 'user' }, cid, agent, cid !== undefined)
+    setMatrixMsg(t('skills.matrixInstalled', { name, agent }))
+  }
+
+  const installToAgent = async (name: string, agent: SkillAgentId): Promise<void> => {
+    if (matrixBusy !== null) return
+    setMatrixBusy(`${name}→${agent}`)
     try {
-      // 远程作用域的源目录是 VM 路径——显式告知 main 走 VM 内复制，不从本机 fs 上传
-      await window.cwb.importSkillFolder(source.dir, { scope: 'user' }, cid, agent, cid !== undefined)
+      await copySkillToAgent(name, agent)
       await refresh()
-      setMatrixMsg(t('skills.matrixInstalled', { name, agent }))
       setToast(true)
     } catch (err) {
       setMatrixMsg(errMsg(err))
@@ -96,10 +139,26 @@ export function SkillsSection({ cid }: { cid?: string }) {
       setMatrixBusy(null)
     }
   }
+
   const syncAll = async (): Promise<void> => {
-    for (const name of mismatch) {
-      const target: 'claude' | 'codebuddy' = skillOf(name, 'claude') === undefined ? 'claude' : 'codebuddy'
-      await installToAgent(name, target)
+    if (matrixBusy !== null || mismatch.length === 0) return
+    setMatrixBusy('sync-all')
+    let syncedAny = false
+    try {
+      for (const name of mismatch) {
+        for (const agent of activeAgents) {
+          if (skillOf(name, agent) === undefined) {
+            await copySkillToAgent(name, agent)
+            syncedAny = true
+          }
+        }
+      }
+      if (syncedAny) setToast(true)
+    } catch (err) {
+      setMatrixMsg(errMsg(err))
+    } finally {
+      if (syncedAny) await refresh()
+      setMatrixBusy(null)
     }
   }
 
@@ -124,8 +183,43 @@ export function SkillsSection({ cid }: { cid?: string }) {
   }
 
   useEffect(() => {
-    void refresh()
+    let alive = true
+    configuredAgentsRef.current = null
+    setConfiguredAgents(null)
+    setSkillsByAgent({})
+    setListError('')
+    const loadScope = async (): Promise<void> => {
+      let agents: SkillAgentId[] = [fallbackAgent]
+      try {
+        const { presets } = await window.cwb.listPresets(cid)
+        const cliSet = new Set(presets.map((p) => p.cli))
+        const matched = SKILL_AGENTS.filter((id) => cliSet.has(id))
+        if (matched.length > 0) agents = matched
+      } catch {
+        // 预置读取失败时回退默认 CLI（仅保留列表）
+      }
+      if (!alive) return
+      try {
+        const map = await fetchSkillsMap(agents)
+        if (!alive) return
+        configuredAgentsRef.current = agents
+        setConfiguredAgents(agents)
+        setSkillsByAgent(map)
+        setListError('')
+        setImportTarget((prev) =>
+          prev === 'all' ? (agents.length > 1 ? 'all' : agents[0]!) : agents.includes(prev) ? prev : agents[0]!
+        )
+      } catch (err) {
+        if (!alive) return
+        configuredAgentsRef.current = agents
+        setListError(errMsg(err))
+      }
+    }
+    void loadScope()
     void loadMarketplaces()
+    return () => {
+      alive = false
+    }
     // 首查由下方 [marketQuery, marketFilter] effect 负责（只发一次 IPC）
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 作用域（cid）切换重拉
   }, [cid])
@@ -175,8 +269,16 @@ export function SkillsSection({ cid }: { cid?: string }) {
     setImporting(true)
     setImportError('')
     try {
-      const agents: Array<'claude' | 'codebuddy'> =
-        importTarget === 'both' ? ['claude', 'codebuddy'] : [importTarget]
+      const agents: SkillAgentId[] =
+        importTarget === 'all'
+          ? activeAgents.length > 0
+            ? activeAgents
+            : [fallbackAgent]
+          : activeAgents.includes(importTarget)
+            ? [importTarget]
+            : activeAgents.length > 0
+              ? [activeAgents[0]!]
+              : [fallbackAgent]
       for (const agent of agents) {
         await window.cwb.importSkillFolder(dir, target, cid, agent)
       }
@@ -340,50 +442,57 @@ export function SkillsSection({ cid }: { cid?: string }) {
         <div className="skills-body">
           {tab === 'installed' && (
             <div className="skills-pane" role="tabpanel" id="skill-panel-installed" aria-labelledby="skill-tab-installed">
-              <div className="skills-matrix settings-card">
-                <div className="card-head">
-                  <h3>{t('skills.matrixTitle')}</h3>
-                  <span className={mismatch.length === 0 ? 'pill' : 'pill warn'} data-testid="skill-mismatch">
-                    {mismatch.length === 0 ? t('skills.matrixAligned') : t('skills.matrixMismatch', { count: mismatch.length })}
-                  </span>
-                  <span className="spacer" />
-                  <button
-                    type="button"
-                    className="btn small"
-                    disabled={mismatch.length === 0 || matrixBusy !== null}
-                    onClick={() => void syncAll()}
-                  >
-                    {matrixBusy !== null ? t('skills.matrixSyncing') : t('skills.matrixSyncAll')}
-                  </button>
-                </div>
-                {matrixMsg !== '' && (
-                  <p className="skills-matrix-msg" role="status" aria-live="polite">
-                    {matrixMsg}
-                  </p>
-                )}
-                {matrixNames.map((name) => {
-                  const inClaude = skillOf(name, 'claude') !== undefined
-                  const inCodebuddy = skillOf(name, 'codebuddy') !== undefined
-                  return (
+              {showMatrix && (
+                <div className="skills-matrix settings-card">
+                  <div className="card-head">
+                    <h3>{t('skills.matrixTitle')}</h3>
+                    <span className={mismatch.length === 0 ? 'pill' : 'pill warn'} data-testid="skill-mismatch">
+                      {mismatch.length === 0 ? t('skills.matrixAligned') : t('skills.matrixMismatch', { count: mismatch.length })}
+                    </span>
+                    <span className="spacer" />
+                    <button
+                      type="button"
+                      className="btn small"
+                      disabled={mismatch.length === 0 || matrixBusy !== null}
+                      onClick={() => void syncAll()}
+                    >
+                      {matrixBusy !== null ? t('skills.matrixSyncing') : t('skills.matrixSyncAll')}
+                    </button>
+                  </div>
+                  {matrixMsg !== '' && (
+                    <p className="skills-matrix-msg" role="status" aria-live="polite">
+                      {matrixMsg}
+                    </p>
+                  )}
+                  {matrixNames.map((name) => (
                     <div className="provider-row" key={name} data-matrix-skill={name}>
                       <span className="skill-name">{name}</span>
-                      <span className={inClaude ? 'badge yes' : 'badge'}>claude {inClaude ? '✓' : '—'}</span>
-                      <span className={inCodebuddy ? 'badge yes' : 'badge'}>codebuddy {inCodebuddy ? '✓' : '—'}</span>
+                      {activeAgents.map((agent) => {
+                        const present = skillOf(name, agent) !== undefined
+                        return (
+                          <span key={agent} className={present ? 'badge yes' : 'badge'}>
+                            {agent} {present ? '✓' : '—'}
+                          </span>
+                        )
+                      })}
                       <span className="spacer" />
-                      {!inCodebuddy && (
-                        <button type="button" className="btn small" disabled={matrixBusy !== null} onClick={() => void installToAgent(name, 'codebuddy')}>
-                          {t('skills.matrixInstallCb')}
-                        </button>
-                      )}
-                      {!inClaude && (
-                        <button type="button" className="btn small" disabled={matrixBusy !== null} onClick={() => void installToAgent(name, 'claude')}>
-                          {t('skills.matrixInstallClaude')}
-                        </button>
+                      {activeAgents.map((agent) =>
+                        skillOf(name, agent) === undefined ? (
+                          <button
+                            key={agent}
+                            type="button"
+                            className="btn small"
+                            disabled={matrixBusy !== null}
+                            onClick={() => void installToAgent(name, agent)}
+                          >
+                            {t('skills.matrixInstallAgent', { agent })}
+                          </button>
+                        ) : null
                       )}
                     </div>
-                  )
-                })}
-              </div>
+                  ))}
+                </div>
+              )}
               {skills === null && listError === '' && <p className="muted">{t('common.loading')}</p>}
               {listError !== '' && <p className="inline-error">{listError}</p>}
               {skills !== null && skills.length === 0 && (
@@ -520,14 +629,23 @@ export function SkillsSection({ cid }: { cid?: string }) {
           {tab === 'market' && (
             <div className="skills-pane skills-import-pane">
               <p className="hint-small">{t('skills.importHint')}</p>
-              <div className="form-row">
-                <span className="form-label">{t('skills.importTarget')}</span>
-                <select value={importTarget} aria-label={t('skills.importTarget')} onChange={(e) => setImportTarget(e.target.value as typeof importTarget)}>
-                  <option value="claude">claude</option>
-                  <option value="codebuddy">codebuddy</option>
-                  <option value="both">{t('skills.importTargetBoth')}</option>
-                </select>
-              </div>
+              {showMatrix && (
+                <div className="form-row">
+                  <span className="form-label">{t('skills.importTarget')}</span>
+                  <select
+                    value={importTarget}
+                    aria-label={t('skills.importTarget')}
+                    onChange={(e) => setImportTarget(e.target.value as SkillAgentId | 'all')}
+                  >
+                    {activeAgents.map((agent) => (
+                      <option key={agent} value={agent}>
+                        {agent}
+                      </option>
+                    ))}
+                    <option value="all">{t('skills.importTargetAll')}</option>
+                  </select>
+                </div>
+              )}
               <div className="import-scope" role="radiogroup" aria-label={t('skills.importScopeAria')}>
                 <label>
                   <input

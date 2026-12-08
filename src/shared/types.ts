@@ -388,6 +388,9 @@ export interface ResumeRiskResult {
  */
 export type AgentId = string
 
+/** 支持 Skills 扫描/导入/矩阵同步的 CLI 引擎集合 */
+export type SkillAgentId = 'claude' | 'codebuddy' | 'agy'
+
 /** 用量解析 DTO：tokens/model 与 TaskUsageSnapshot 同源；扩展字段供 TokenGovernor（T1）使用 */
 export interface AgentUsageSnapshot {
   tokens: number | null
@@ -1181,9 +1184,9 @@ export interface CWBApi {
 
   // ── skills（3，v0.5③）──────────────────────
   /** 全部 skill（用户级+项目级；项目级需先有项目记录） */
-  listSkills(cid?: string, agentId?: 'claude' | 'codebuddy'): Promise<SkillInfo[]>
+  listSkills(cid?: string, agentId?: SkillAgentId): Promise<SkillInfo[]>
   /** 导入本地 skill 文件夹（复制到目标 scope；同名冲突报错） */
-  importSkillFolder(fromDir: string, target: { scope: 'user' | 'project'; projectId?: string }, cid?: string, agentId?: 'claude' | 'codebuddy', fromRemote?: boolean): Promise<SkillInfo>
+  importSkillFolder(fromDir: string, target: { scope: 'user' | 'project'; projectId?: string }, cid?: string, agentId?: SkillAgentId, fromRemote?: boolean): Promise<SkillInfo>
   /** 移除 skill（回收站 shell.trashItem；main 做 realpath 归属校验） */
   removeSkill(skill: SkillInfo, cid?: string): Promise<void>
 

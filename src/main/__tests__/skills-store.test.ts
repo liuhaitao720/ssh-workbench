@@ -242,4 +242,20 @@ describe('SkillsStore.removeSkill（realpath 归属校验 + 回收站）', () =>
     expect(trashItem).toHaveBeenCalledWith(dir)
     await expect(store.removeSkill({ ...skill, projectId: 'gone' })).rejects.toThrow(/project not found/)
   })
+
+  it('custom projectRelDir + ownsSkill：支持非 .claude/skills（如 .agents/skills）的项目级扫描/归属校验', () => {
+    const projectDir = join(tempDir, 'proj-agy')
+    const agyProjDir = makeSkill(join(projectDir, '.agents', 'skills'), 'agy-proj')
+    const claudeProjDir = makeSkill(join(projectDir, '.claude', 'skills'), 'claude-proj')
+    const agyStore = new SkillsStore({
+      userRoot: () => userRoot,
+      projects: () => [{ id: 'p-agy', dir: projectDir }],
+      projectRelDir: '.agents/skills',
+      plugins: false,
+      pluginSkills: new PluginSkills({ home: () => join(tempDir, 'plugin-home') })
+    })
+    expect(agyStore.list().map((s) => s.name)).toEqual(['agy-proj'])
+    expect(agyStore.ownsSkill({ name: 'agy-proj', description: '', source: 'project', projectId: 'p-agy', dir: agyProjDir })).toBe(true)
+    expect(agyStore.ownsSkill({ name: 'claude-proj', description: '', source: 'project', projectId: 'p-agy', dir: claudeProjDir })).toBe(false)
+  })
 })

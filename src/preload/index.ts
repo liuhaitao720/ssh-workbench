@@ -40,6 +40,7 @@ import type {
   DeliverablesResult,
   ResumeRiskResult,
   SshDataEvent,
+  SkillAgentId,
   SkillInfo,
   SkillMarketEntry,
   SkillMarketplaceInfo,
@@ -130,13 +131,13 @@ const api: CWBApi = {
   pickDirectory: () => ipcRenderer.invoke(IpcChannels.DialogPickDirectory) as Promise<string | null>,
   // smoke
   // skills（v0.5③）
-  listSkills: (cid?: string, agentId?: 'claude' | 'codebuddy') =>
+  listSkills: (cid?: string, agentId?: SkillAgentId) =>
     ipcRenderer.invoke(IpcChannels.SkillsList, cid, agentId) as Promise<SkillInfo[]>,
   importSkillFolder: (
     fromDir,
     target,
     cid?: string,
-    agentId?: 'claude' | 'codebuddy',
+    agentId?: SkillAgentId,
     fromRemote?: boolean
   ) =>
     ipcRenderer.invoke(IpcChannels.SkillsImport, cid, fromDir, target, agentId, fromRemote) as Promise<SkillInfo>,

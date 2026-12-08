@@ -151,7 +151,7 @@ describe('移除 skill', () => {
     await waitFor(() =>
       expect(api.removeSkill).toHaveBeenCalledWith(expect.objectContaining({ name: 'pdf' }), undefined) // v1.7.0 cid
     )
-    await waitFor(() => expect(api.listSkills).toHaveBeenCalledTimes(4)) // 成功后刷新
+    await waitFor(() => expect(api.listSkills).toHaveBeenCalledTimes(6)) // 成功后刷新（3 个默认预置 CLI 各一次 × 2）
   })
 
   it('confirm 取消 → removeSkill 不被调用', async () => {
@@ -188,7 +188,7 @@ describe('导入通道①：导入文件夹', () => {
     await waitFor(() =>
       expect(api.importSkillFolder).toHaveBeenCalledWith('D:\\skill-src', { scope: 'user' }, undefined, 'claude') // v1.7.0 cid
     )
-    await waitFor(() => expect(api.listSkills).toHaveBeenCalledTimes(4)) // 列表刷新
+    await waitFor(() => expect(api.listSkills).toHaveBeenCalledTimes(6)) // 列表刷新（3 个默认预置 CLI 各一次 × 2）
     // 一次性 toast：新 skill 对已运行会话不生效
     expect(
       await skills.findByText('新 skill 对已运行会话不生效——新任务自动生效，旧任务恢复后生效')
@@ -482,7 +482,7 @@ describe('导入通道②：CLI 命令', () => {
     fireCliOutput(api, { commandId: 'cmd-test', data: 'Installing foo...\n' })
     await waitFor(() => expect(skills.getByRole('log').textContent).toContain('Installing foo'))
     fireCliOutput(api, { commandId: 'cmd-test', type: 'exit', exitCode: 0 })
-    await waitFor(() => expect(api.listSkills).toHaveBeenCalledTimes(4)) // 执行完自动刷新
+    await waitFor(() => expect(api.listSkills).toHaveBeenCalledTimes(6)) // 执行完自动刷新（3 个默认预置 CLI 各一次 × 2）
     // toast 与 exit 提示文案同源——用 .toast 选择器锚定一次性 toast 本体
     await waitFor(() =>
       expect(document.querySelector('.toast')?.textContent).toContain('对已运行会话不生效')
@@ -585,5 +585,104 @@ describe('技能 × Agent 矩阵（v2.4.2）', () => {
         true
       )
     )
+  })
+
+  it('仅配置 1 个 CLI 时：不展示矩阵与导入目标下拉，仅保留列表（以唯一 agy 为例）', async () => {
+    const api = installCwbMock({
+      projects: [project],
+      presets: [
+        {
+          id: 'preset-agy',
+          name: 'Antigravity (AGY)',
+          cli: 'agy',
+          permissionMode: 'default',
+          contextWindowTokens: 200_000,
+          isDefault: true,
+          models: []
+        }
+      ]
+    })
+    const agySkill: SkillInfo = {
+      name: 'agy-helper',
+      description: 'AGY 默认 ~/.agents/skills 技能',
+      source: 'user',
+      dir: 'C:\\Users\\u\\.agents\\skills\\agy-helper'
+    }
+    vi.mocked(api.listSkills).mockImplementation(async (_cid, agentId) =>
+      agentId === 'agy' ? [agySkill] : []
+    )
+    vi.mocked(api.pickDirectory).mockResolvedValue('D:\\skill-src')
+    vi.mocked(api.importSkillFolder).mockResolvedValue(agySkill)
+
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('li[data-project-id="ps"]')).toBeDefined())
+    const skills = await openSkills()
+
+    expect(await skills.findByText('agy-helper')).toBeDefined()
+    expect(skills.queryByText('技能 × Agent 矩阵')).toBeNull()
+    expect(skills.queryByTestId('skill-mismatch')).toBeNull()
+    expect(api.listSkills).toHaveBeenCalledTimes(1)
+    expect(api.listSkills).toHaveBeenCalledWith(undefined, 'agy')
+
+    gotoTab(skills, '在线搜索')
+    expect(skills.queryByLabelText('导入目标 Agent')).toBeNull()
+    fireEvent.click(skills.getByRole('button', { name: '导入文件夹…' }))
+    await waitFor(() =>
+      expect(api.importSkillFolder).toHaveBeenCalledWith('D:\\skill-src', { scope: 'user' }, undefined, 'agy')
+    )
+  })
+
+  it('仅配置 claude + agy 时：矩阵只包含已配置的这两个 CLI（不出现 codebuddy）', async () => {
+    const api = installCwbMock({
+      projects: [project],
+      presets: [
+        {
+          id: 'p-claude',
+          name: 'Claude',
+          cli: 'claude',
+          permissionMode: 'default',
+          contextWindowTokens: 200_000,
+          isDefault: true,
+          models: []
+        },
+        {
+          id: 'p-agy',
+          name: 'AGY',
+          cli: 'agy',
+          permissionMode: 'default',
+          contextWindowTokens: 200_000,
+          models: []
+        }
+      ]
+    })
+    vi.mocked(api.listSkills).mockImplementation(async (_cid, agentId) =>
+      agentId === 'claude' ? [userSkill] : []
+    )
+
+    render(<SkillsSection />)
+    await waitFor(() => expect(api.listSkills).toHaveBeenCalledWith(undefined, 'agy'))
+
+    const row = document.querySelector('[data-matrix-skill="pdf"]') as HTMLElement
+    expect(row.textContent).toContain('claude ✓')
+    expect(row.textContent).toContain('agy —')
+    expect(row.textContent).not.toContain('codebuddy')
+    expect(row.querySelector('button')?.textContent).toBe('安装到 agy')
+    expect(api.listSkills).toHaveBeenCalledTimes(2)
+  })
+
+  it('3 个 CLI（claude/codebuddy/agy）一键同步：同步到所有缺失的 agent', async () => {
+    const api = await renderApp()
+    vi.mocked(api.listSkills).mockImplementation(async (_cid, agentId) =>
+      agentId === 'claude' ? [userSkill] : []
+    )
+    vi.mocked(api.importSkillFolder).mockResolvedValue(userSkill)
+
+    const skills = await openSkills()
+    expect(skills.getByTestId('skill-mismatch')?.textContent).toContain('1 个技能未对齐')
+    fireEvent.click(skills.getByRole('button', { name: '一键同步' }))
+
+    await waitFor(() => expect(api.importSkillFolder).toHaveBeenCalledTimes(2))
+    expect(api.importSkillFolder).toHaveBeenCalledWith(userSkill.dir, { scope: 'user' }, undefined, 'codebuddy', false)
+    expect(api.importSkillFolder).toHaveBeenCalledWith(userSkill.dir, { scope: 'user' }, undefined, 'agy', false)
   })
 })

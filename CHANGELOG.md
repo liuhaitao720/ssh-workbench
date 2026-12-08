@@ -2,6 +2,13 @@
 
 SSH Workbench 版本更新说明（新版本在前；应用内「设置 → 应用更新」读取本文件展示）。v1.5.0 前产品名为 Claude Workbench。
 
+## 2.6.2
+
+> 技能安装矩阵按软件预置 CLI 动态适配，并接入 Antigravity CLI（`agy`）默认 Skills 目录。
+
+- **技能 × Agent 安装矩阵动态化**：设置中心「Skills」改为读取当前作用域在软件内配置的预置 Agent 档案（`listPresets`），仅针对已配置的 CLI 引擎（`claude` / `codebuddy` / `agy`）拉取与展示；仅配置 1 个 CLI 时隐藏矩阵与导入目标下拉，仅保留该 CLI 的技能列表；配置 ≥ 2 个 CLI 时按实际配置集合渲染矩阵徽标、「安装到 {agent}」与「一键同步」（支持同步至全部缺失的已配置 CLI）
+- **Antigravity CLI（`agy`）默认 Skills 支持**：主进程新增 `agy` Skills 存储（用户级 `~/.agents/skills`、项目级 `.agents/skills`、远程 `~/.agents/skills`，不纳入 Claude 插件目录），并统一本地 `SkillsRemove` 归属校验路由与远程 `importRemoteSkillFolder` / `copyRemoteSkillFolder` 映射
+
 ## 2.6.1
 
 > 预置 Agent 档案、Antigravity（`agy`）用量治理、浅色主题与 Windows 渲染修复、终端右键防重贴。

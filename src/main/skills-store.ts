@@ -44,9 +44,11 @@ export interface SkillsStoreOptions {
   projects?: () => ReadonlyArray<{ id: string; dir: string }>
   /** 插件 skill 来源（缺省按真实 ~/.claude；测试注入 temp 主目录） */
   pluginSkills?: PluginSkills
-  /** 是否纳入插件来源（CodeBuddy 无 claude 插件机制 → false） */
+  /** 是否纳入插件来源（CodeBuddy / AGY 无 claude 插件机制 → false） */
   plugins?: boolean
-  /** VM 侧 skills 相对 HOME 的路径（claude=.claude/skills；codebuddy=.codebuddy/skills） */
+  /** 项目级 skills 相对项目根路径（默认 .claude/skills；codebuddy=.codebuddy/skills；agy=.agents/skills） */
+  projectRelDir?: string
+  /** VM 侧 skills 相对 HOME 的路径（claude=.claude/skills；codebuddy=.codebuddy/skills；agy=.agents/skills） */
   remoteSkillsDir?: string
 }
 
@@ -69,13 +71,18 @@ export class SkillsStore {
     return this.opts.projects?.() ?? []
   }
 
+  private projectSkillsRoot(projectDir: string): string {
+    const rel = this.opts.projectRelDir ?? '.claude/skills'
+    return join(projectDir, ...rel.split('/'))
+  }
+
   /** 全部 skill（用户级 + 项目级 + 插件级；目录缺失/无 SKILL.md 的条目跳过） */
   list(): SkillInfo[] {
     const out: SkillInfo[] = scanSkillDirs(this.userRoot()).map((dir) =>
       describeSkillDir(dir, 'user')
     )
     for (const project of this.projects()) {
-      for (const dir of scanSkillDirs(join(project.dir, '.claude', 'skills'))) {
+      for (const dir of scanSkillDirs(this.projectSkillsRoot(project.dir))) {
         out.push(describeSkillDir(dir, 'project', project.id))
       }
     }
@@ -108,7 +115,18 @@ export class SkillsStore {
     if (scope === 'user') return this.userRoot()
     const project = this.projects().find((p) => p.id === projectId)
     if (!project) throw new Error(`project not found: ${projectId ?? '(missing)'}`)
-    return join(project.dir, '.claude', 'skills')
+    return this.projectSkillsRoot(project.dir)
+  }
+
+  /** 校验 skill.dir 是否真实位于本 store 的对应 scope 根之下（多 agent 路由 removeSkill 用） */
+  ownsSkill(skill: SkillInfo): boolean {
+    if (skill.source === 'plugin') return this.opts.plugins !== false
+    try {
+      const root = this.rootForScope(skill.source, skill.projectId)
+      return isStrictlyUnder(realpathSync(skill.dir), realpathSync(root))
+    } catch {
+      return false
+    }
   }
 
   /**
