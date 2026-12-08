@@ -375,6 +375,9 @@ export const zh = {
   'review.openMenu': 'Git 工作区…',
   // ── v2.2.5 Git 工作台（IDEA Git 工具窗式；合并审查窗口）──
   'git.tabLabel': '⑂ Git · {name}',
+  'git.repoSelect': '选择 Git 仓库',
+  'git.scanningRepos': '正在扫描子目录中的 Git 仓库…',
+  'git.noReposInDir': '当前项目目录及子目录下未发现 Git 仓库。',
   'git.modeAria': 'Git 视图模式',
   'git.mode.worktree': '工作区',
   'git.mode.history': '历史',
@@ -1651,6 +1654,9 @@ export const en: Record<MessageKey, string> = {
   'review.openMenu': 'Git working tree…',
   // ── v2.2.5 Git workbench ──
   'git.tabLabel': '⑂ Git · {name}',
+  'git.repoSelect': 'Select Git repository',
+  'git.scanningRepos': 'Scanning subdirectories for Git repositories…',
+  'git.noReposInDir': 'No Git repositories found in this project or its subdirectories.',
   'git.modeAria': 'Git view mode',
   'git.mode.worktree': 'Working tree',
   'git.mode.history': 'History',

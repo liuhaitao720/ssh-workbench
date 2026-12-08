@@ -531,6 +531,7 @@ export function installCwbMock(
     renameRemote: vi.fn(async () => undefined),
     deleteRemote: vi.fn(async () => undefined),
     compressRemote: vi.fn(async () => undefined),
+    gitListRepos: vi.fn(async () => ({ ok: true as const, repos: [] })),
     gitStatus: vi.fn(async () => ({ ok: false as const, error: 'NotImplemented（测试中覆写）' })),
     gitLog: vi.fn(async () => ({ ok: false as const, error: 'NotImplemented（测试中覆写）' })),
     gitCommitDetail: vi.fn(async () => ({ ok: false as const, error: 'NotImplemented（测试中覆写）' })),

@@ -1,6 +1,6 @@
 import './test-setup'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App } from './App'
 import { installCwbMock, makeProject, makeTask } from './test-helpers'
 import { useAppStore } from './store'
@@ -246,5 +246,45 @@ describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
     const rdlg2 = await screen.findByRole('dialog', { name: '远程仓库 URL 管理' })
     fireEvent.keyDown(rdlg2, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '远程仓库 URL 管理' })).toBeNull())
+  })
+
+  it('非 git 容器项目（多仓库子目录）：扫描子仓库并支持切换仓库与空仓库提示', async () => {
+    const nicProject = makeProject({ id: 'p-nic', name: 'nic', dir: '/home/dev/nic', isGit: false, connectionId: 'c1' })
+    const nicTask = makeTask({ id: 't-nic', projectId: 'p-nic', name: 'NIC 任务' })
+    const api = installCwbMock({ projects: [nicProject], tasks: [nicTask] })
+    vi.mocked(api.gitListRepos).mockResolvedValue({
+      ok: true,
+      repos: [
+        { name: 'repo-a', relPath: 'repo-a', dir: '/home/dev/nic/repo-a' },
+        { name: 'sub/repo-b', relPath: 'sub/repo-b', dir: '/home/dev/nic/sub/repo-b' }
+      ]
+    })
+    vi.mocked(api.gitStatus).mockResolvedValue({ ok: true, status: statusFixture() })
+    vi.mocked(api.gitLog).mockResolvedValue({ ok: true, commits: COMMITS })
+
+    render(<App />)
+    await act(async () => {
+      useAppStore.getState().openGitPanel('p-nic')
+    })
+
+    const select = (await screen.findByTestId('git-repo-select')) as HTMLSelectElement
+    expect(select.value).toBe('/home/dev/nic/repo-a')
+    await waitFor(() => expect(api.gitStatus).toHaveBeenCalledWith('p-nic', '/home/dev/nic/repo-a'))
+    await waitFor(() => expect(api.gitLog).toHaveBeenCalledWith('p-nic', undefined, undefined, '/home/dev/nic/repo-a'))
+
+    // 切换子仓库 → 重新加载新子仓库状态与提交记录
+    fireEvent.change(select, { target: { value: '/home/dev/nic/sub/repo-b' } })
+    await waitFor(() => expect(api.gitStatus).toHaveBeenCalledWith('p-nic', '/home/dev/nic/sub/repo-b'))
+    await waitFor(() => expect(api.gitLog).toHaveBeenCalledWith('p-nic', undefined, undefined, '/home/dev/nic/sub/repo-b'))
+
+    // 无子仓库时显示空提示
+    vi.mocked(api.gitListRepos).mockResolvedValueOnce({ ok: true, repos: [] })
+    await act(async () => {
+      useAppStore.getState().closeGitPanel()
+    })
+    await act(async () => {
+      useAppStore.getState().openGitPanel('p-nic')
+    })
+    expect(await screen.findByTestId('git-no-repos')).toBeDefined()
   })
 })

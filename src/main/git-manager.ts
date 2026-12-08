@@ -18,7 +18,9 @@
  * 安全口径：ref/名称/hash/URL 白名单校验后才进 args（防选项注入/路径穿越）；
  * 危险动作（-D/-f/push/drop/remove）的确认弹窗在 renderer。
  */
-import type { GitRunner } from './git-diff'
+import { existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { posixQuote, type GitRunner } from './git-diff'
 import type {
   GitBranchInfo,
   GitFileStatus,
@@ -27,6 +29,7 @@ import type {
   GitMergeMode,
   GitPullMode,
   GitRemoteInfo,
+  GitRepoEntry,
   GitRepoStatus,
   GitStashInfo
 } from '../shared/types'
@@ -397,4 +400,114 @@ export function remoteSetUrlArgs(name: string, url: string): string[] {
 
 export function remoteRemoveArgs(name: string): string[] {
   return ['remote', 'remove', name]
+}
+
+// ── 子目录多仓库发现与路径校验（multi-repo 非 git 容器项目支持）──────────
+
+const SKIP_SCAN_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  'target',
+  '.venv',
+  '__pycache__',
+  '.cache'
+])
+
+/**
+ * 校验 candidate 是否为 projectDir 本身或其子孙目录（兼容 Windows 与 POSIX 远端路径，
+ * 不依赖当前进程 platform）。拒绝含 `..` 段或空字节的路径穿越。
+ */
+export function isWithinProjectDir(projectDir: string, candidate: string): boolean {
+  if (candidate.includes('\0') || projectDir.includes('\0')) return false
+  const isPosix = projectDir.startsWith('/')
+  const sep = isPosix ? '/' : '\\'
+  const norm = (p: string): string => {
+    const unified = isPosix ? p.replaceAll('\\', '/') : p.replaceAll('/', '\\')
+    return unified.length > 1 ? unified.replace(/[\\/]+$/, '') : unified
+  }
+  const base = norm(projectDir)
+  const target = norm(candidate)
+  const segs = target.split(sep)
+  if (segs.some((s) => s === '..' || s === '.')) return false
+  if (isPosix) {
+    if (base === '/') return target.startsWith('/')
+    return target === base || target.startsWith(`${base}/`)
+  }
+  const baseLow = base.toLowerCase()
+  const targetLow = target.toLowerCase()
+  return targetLow === baseLow || targetLow.startsWith(`${baseLow}\\`)
+}
+
+/** 本地目录递归发现 git 仓库（根有 .git 直接返回；否则扫描最多 maxDepth 层子目录） */
+export function discoverLocalGitRepos(
+  projectDir: string,
+  projectName: string,
+  maxDepth = 3
+): GitRepoEntry[] {
+  if (existsSync(join(projectDir, '.git'))) {
+    return [{ name: projectName, relPath: '.', dir: projectDir }]
+  }
+  const found: GitRepoEntry[] = []
+  const walk = (dir: string, relPrefix: string, depth: number): void => {
+    if (depth > maxDepth) return
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue
+      if (SKIP_SCAN_DIRS.has(ent.name) || ent.name.startsWith('.')) continue
+      const subDir = join(dir, ent.name)
+      const relPath = relPrefix === '' ? ent.name : `${relPrefix}/${ent.name}`
+      if (existsSync(join(subDir, '.git'))) {
+        found.push({ name: relPath, relPath, dir: subDir })
+        continue
+      }
+      walk(subDir, relPath, depth + 1)
+    }
+  }
+  walk(projectDir, '', 1)
+  found.sort((a, b) => a.relPath.localeCompare(b.relPath))
+  return found
+}
+
+/** 远端（Linux/macOS）子目录 git 仓库探测命令 */
+export function discoverRemoteGitReposCommand(projectDir: string, maxDepth = 4): string {
+  const q = posixQuote(projectDir)
+  return `find ${q} -maxdepth ${maxDepth} \\( -name .git -print -prune \\) -o \\( -name node_modules -o -name dist -o -name build -o -name out -o -name target -o -name .venv -o -name __pycache__ -o -name .cache \\) -prune 2>/dev/null || true`
+}
+
+/** 解析远端 find 输出的 .git 路径列表为 GitRepoEntry[] */
+export function parseDiscoveredGitRepos(
+  projectDir: string,
+  projectName: string,
+  stdout: string
+): GitRepoEntry[] {
+  const normRoot = projectDir.length > 1 ? projectDir.replace(/\/+$/, '') : projectDir
+  const seen = new Set<string>()
+  const entries: GitRepoEntry[] = []
+  for (const raw of stdout.split('\n')) {
+    const line = raw.trim()
+    if (!line.endsWith('/.git')) continue
+    const dir = line.slice(0, -'/.git'.length) || '/'
+    if (seen.has(dir)) continue
+    seen.add(dir)
+    const relPath =
+      dir === normRoot
+        ? '.'
+        : dir.startsWith(`${normRoot}/`)
+          ? dir.slice(normRoot.length + 1)
+          : dir
+    entries.push({
+      name: relPath === '.' ? projectName : relPath,
+      relPath,
+      dir
+    })
+  }
+  entries.sort((a, b) => a.relPath.localeCompare(b.relPath))
+  return entries
 }

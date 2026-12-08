@@ -4222,6 +4222,7 @@ button {
 .git-head{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border-2);flex-wrap:wrap}
 .git-head b{font-size:13px}
 .git-proj{font-size:11px;color:var(--text-3);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.git-repo-select{max-width:220px;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;color:var(--text-1);font-size:12px;padding:2px 8px}
 .git-mode{display:flex;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;padding:1px}
 .git-mode-btn{border:none;background:none;color:var(--text-3);font-size:12px;padding:3px 12px;border-radius:5px;cursor:pointer}
 .git-mode-btn.on{background:var(--accent-bg);color:#fff}

@@ -1065,6 +1065,15 @@ export interface GitRemoteInfo {
   pushUrl?: string
 }
 
+export interface GitRepoEntry {
+  /** 展示名（根仓库=项目名；子仓库=相对项目目录路径，如 backend/api） */
+  name: string
+  /** 相对项目目录路径（根仓库='.'） */
+  relPath: string
+  /** 仓库绝对路径（本地或远端） */
+  dir: string
+}
+
 export interface GitRepoStatus {
   current: string
   detached?: string
@@ -1366,14 +1375,17 @@ export interface CWBApi {
    */
   compressRemote(cid: string, dir: string, name: string, entries: string[]): Promise<void>
   // ── v2.2.5 Git 管理（本地/远程项目同链；结果 {ok} | {ok:false,error}）──
-  gitStatus(projectId: string): Promise<{ ok: true; status: GitRepoStatus } | { ok: false; error: string }>
+  /** 发现项目根目录及其子目录下的 git 仓库（非 git 容器项目如 multi-repo 工作区用） */
+  gitListRepos(projectId: string): Promise<{ ok: true; repos: GitRepoEntry[] } | { ok: false; error: string }>
+  gitStatus(projectId: string, repoDir?: string): Promise<{ ok: true; status: GitRepoStatus } | { ok: false; error: string }>
   /** v2.2.7：branch 给定=只看该分支提交（本地/远程 ref 均可）；缺省=全分支 */
-  gitLog(projectId: string, limit?: number, branch?: string): Promise<
+  gitLog(projectId: string, limit?: number, branch?: string, repoDir?: string): Promise<
     { ok: true; commits: GitCommitInfo[] } | { ok: false; error: string }
   >
   gitCommitDetail(
     projectId: string,
-    hash: string
+    hash: string,
+    repoDir?: string
   ): Promise<
     | { ok: true; message: string; author: string; date: string; files: GitCommitFileInfo[] }
     | { ok: false; error: string }
@@ -1382,9 +1394,10 @@ export interface CWBApi {
   gitCommitFileDiff(
     projectId: string,
     hash: string,
-    path: string
+    path: string,
+    repoDir?: string
   ): Promise<{ ok: true; detail: DiffFileDetail } | { ok: false; error: string }>
-  gitAction(projectId: string, action: GitActionPayload): Promise<{ ok: boolean; error?: string }>
+  gitAction(projectId: string, action: GitActionPayload, repoDir?: string): Promise<{ ok: boolean; error?: string }>
   /**
    * v2.2.5（用户需求 2026-11-23）：**用当前表单参数探测模型**（新增 provider 不必先
    * 保存）——draft 字段与 ProviderConfig 同口径；scopeCid 给定时经 VM 探测（远程作用域）。

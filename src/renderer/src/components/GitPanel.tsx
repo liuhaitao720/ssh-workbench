@@ -4,6 +4,7 @@ import type {
   GitActionPayload,
   GitCommitFileInfo,
   GitCommitInfo,
+  GitRepoEntry,
   GitRepoStatus
 } from '../../../shared/types'
 import { useAppStore } from '../store'
@@ -58,6 +59,13 @@ export function GitFrame() {
   const project = projectId !== null ? projects.find((p) => p.id === projectId) : undefined
   const mode: 'worktree' | 'history' = reviewActive ? 'worktree' : 'history'
 
+  /** 多仓库项目（如非 git 容器目录）下的子仓库清单与当前选中仓库 */
+  const [repos, setRepos] = useState<GitRepoEntry[]>([])
+  const [reposLoading, setReposLoading] = useState(false)
+  const [reposError, setReposError] = useState('')
+  const [selectedRepoDir, setSelectedRepoDir] = useState<string | null>(null)
+  const lastRepoByProject = useRef<Map<string, string>>(new Map())
+
   /** 仓库状态（当前分支/徽记/stash 数——顶栏展示；两模式共用） */
   const [status, setStatus] = useState<GitRepoStatus | null>(null)
   const [statusError, setStatusError] = useState('')
@@ -67,10 +75,65 @@ export function GitFrame() {
   const [notice, setNotice] = useState('')
   const noticeTimer = useRef<number | null>(null)
 
+  useEffect(() => {
+    if (projectId === null || project === undefined) {
+      setRepos([])
+      setSelectedRepoDir(null)
+      setReposLoading(false)
+      setReposError('')
+      return
+    }
+    if (project.isGit) {
+      setRepos([{ name: project.name, relPath: '.', dir: project.dir }])
+      setSelectedRepoDir(project.dir)
+      setReposLoading(false)
+      setReposError('')
+      return
+    }
+    let cancelled = false
+    setRepos([])
+    setSelectedRepoDir(null)
+    setStatus(null)
+    setStatusError('')
+    setReposLoading(true)
+    setReposError('')
+    void window.cwb
+      .gitListRepos(projectId)
+      .then((r) => {
+        if (cancelled) return
+        if (r.ok) {
+          setRepos(r.repos)
+          const remembered = lastRepoByProject.current.get(projectId)
+          const picked =
+            remembered !== undefined && r.repos.some((x) => x.dir === remembered)
+              ? remembered
+              : (r.repos[0]?.dir ?? null)
+          setSelectedRepoDir(picked)
+        } else {
+          setReposError(r.error)
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setReposError(errMsg(err))
+      })
+      .finally(() => {
+        if (!cancelled) setReposLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, project?.isGit, project?.dir, project?.name])
+
+  const repoArg =
+    project !== undefined && selectedRepoDir !== null && selectedRepoDir !== project.dir
+      ? selectedRepoDir
+      : undefined
+  const hasRepo = selectedRepoDir !== null
+
   const loadStatus = useCallback(
-    (pid: string) => {
-      void window.cwb
-        .gitStatus(pid)
+    (pid: string, rArg?: string) => {
+      const p = rArg !== undefined ? window.cwb.gitStatus(pid, rArg) : window.cwb.gitStatus(pid)
+      void p
         .then((r) => {
           if (r.ok) {
             setStatus(r.status)
@@ -85,22 +148,25 @@ export function GitFrame() {
     []
   )
   useEffect(() => {
-    if (projectId !== null) loadStatus(projectId)
-  }, [projectId, loadStatus])
+    if (projectId !== null && selectedRepoDir !== null) loadStatus(projectId, repoArg)
+  }, [projectId, selectedRepoDir, repoArg, loadStatus])
 
   /** 统一动作入口：执行 → 提示 → 状态/审查/日志全刷新 */
   const runAction = useCallback(
     async (action: GitActionPayload): Promise<boolean> => {
-      if (projectId === null) return false
+      if (projectId === null || selectedRepoDir === null) return false
       setBusy(true)
       try {
-        const r = await window.cwb.gitAction(projectId, action)
+        const r =
+          repoArg !== undefined
+            ? await window.cwb.gitAction(projectId, action, repoArg)
+            : await window.cwb.gitAction(projectId, action)
         if (!r.ok) {
           setNotice(r.error ?? 'git action failed')
           return false
         }
         setNotice(t('git.actionOk'))
-        loadStatus(projectId)
+        loadStatus(projectId, repoArg)
         if (mode === 'worktree') void refreshReview()
         window.dispatchEvent(new CustomEvent('cwb-git-refresh'))
         return true
@@ -111,7 +177,7 @@ export function GitFrame() {
         setBusy(false)
       }
     },
-    [projectId, loadStatus, mode, refreshReview, t]
+    [projectId, selectedRepoDir, repoArg, loadStatus, mode, refreshReview, t]
   )
 
   useEffect(() => {
@@ -131,14 +197,28 @@ export function GitFrame() {
   if (projectId === null || project === undefined) return null
 
   const switchMode = (m: 'worktree' | 'history'): void => {
+    if (selectedRepoDir === null) return
     if (m === 'worktree') {
-      if (reviewState !== null && reviewState.projectId === projectId) activateReview()
-      else void openReview(projectId, project.dir)
+      if (reviewState !== null && reviewState.projectId === projectId && reviewState.cwd === selectedRepoDir) {
+        activateReview()
+      } else {
+        void openReview(projectId, selectedRepoDir)
+      }
       return
     }
     if (gitPanel !== null && gitPanel.projectId === projectId) activateGit()
     else openGitPanel(projectId)
   }
+
+  const onSelectRepo = (nextDir: string): void => {
+    lastRepoByProject.current.set(projectId, nextDir)
+    setSelectedRepoDir(nextDir)
+    if (mode === 'worktree') {
+      void openReview(projectId, nextDir)
+    }
+  }
+
+  const showRepoSelect = repos.length > 1 || (!project.isGit && repos.length >= 1)
 
   return (
     <div className="git-frame" data-testid="git-frame">
@@ -147,6 +227,21 @@ export function GitFrame() {
         <span className="git-proj" title={project.dir}>
           {project.name}
         </span>
+        {showRepoSelect && (
+          <select
+            className="git-repo-select"
+            aria-label={t('git.repoSelect')}
+            data-testid="git-repo-select"
+            value={selectedRepoDir ?? ''}
+            onChange={(e) => onSelectRepo(e.target.value)}
+          >
+            {repos.map((r) => (
+              <option key={r.dir} value={r.dir} title={r.dir}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        )}
         <div className="git-mode" role="tablist" aria-label={t('git.modeAria')}>
           <button
             type="button"
@@ -154,10 +249,13 @@ export function GitFrame() {
             aria-selected={mode === 'worktree'}
             className={mode === 'worktree' ? 'git-mode-btn on' : 'git-mode-btn'}
             data-testid="git-mode-worktree"
+            disabled={!hasRepo}
             onClick={() => switchMode('worktree')}
           >
             {t('git.mode.worktree')}
-            {reviewState?.projectId === projectId && reviewState.files.length > 0 ? ` (${reviewState.files.length})` : ''}
+            {reviewState?.projectId === projectId && reviewState.cwd === selectedRepoDir && reviewState.files.length > 0
+              ? ` (${reviewState.files.length})`
+              : ''}
           </button>
           <button
             type="button"
@@ -165,6 +263,7 @@ export function GitFrame() {
             aria-selected={mode === 'history'}
             className={mode === 'history' ? 'git-mode-btn on' : 'git-mode-btn'}
             data-testid="git-mode-history"
+            disabled={!hasRepo}
             onClick={() => switchMode('history')}
           >
             {t('git.mode.history')}
@@ -180,21 +279,22 @@ export function GitFrame() {
           type="button"
           className="btn small"
           title={t('git.stashTitle')}
-          disabled={busy}
+          disabled={busy || !hasRepo}
           onClick={() => setDialog({ kind: 'stash' })}
         >
           ◫ {t('git.stashBtn')}{status !== null && status.stashes.length > 0 ? ` (${status.stashes.length})` : ''}
         </button>
-        <button type="button" className="btn small" disabled={busy} title={t('git.remoteTitle')} onClick={() => setDialog({ kind: 'remotes' })}>
+        <button type="button" className="btn small" disabled={busy || !hasRepo} title={t('git.remoteTitle')} onClick={() => setDialog({ kind: 'remotes' })}>
           ⚙ {t('git.remoteBtn')}
         </button>
         <button
           type="button"
           className="btn small"
           title={t('git.refresh')}
-          disabled={busy}
+          disabled={busy || !hasRepo}
           onClick={() => {
-            loadStatus(projectId)
+            if (selectedRepoDir === null) return
+            loadStatus(projectId, repoArg)
             if (mode === 'worktree') void refreshReview()
             window.dispatchEvent(new CustomEvent('cwb-git-refresh'))
           }}
@@ -204,7 +304,7 @@ export function GitFrame() {
         <button
           type="button"
           className="btn small"
-          disabled={busy}
+          disabled={busy || !hasRepo}
           title={t('git.pullTitle')}
           onClick={() => setDialog({ kind: 'pull' })}
         >
@@ -213,7 +313,7 @@ export function GitFrame() {
         <button
           type="button"
           className="btn small"
-          disabled={busy}
+          disabled={busy || !hasRepo}
           title={t('git.pushTitle')}
           onClick={() => setDialog({ kind: 'push' })}
         >
@@ -227,10 +327,16 @@ export function GitFrame() {
         </p>
       )}
       <div className="git-body">
-        {mode === 'worktree' ? (
+        {reposLoading ? (
+          <p className="git-hint" role="status">{t('git.scanningRepos')}</p>
+        ) : reposError !== '' ? (
+          <p className="inline-error git-status-err" role="alert">{reposError}</p>
+        ) : !hasRepo ? (
+          <p className="git-hint" data-testid="git-no-repos">{t('git.noReposInDir')}</p>
+        ) : mode === 'worktree' ? (
           <DiffReview />
         ) : (
-          <GitHistory projectId={projectId} status={status} statusError={statusError} busy={busy} runAction={runAction} openDialog={setDialog} localOf={localOf} onOpenWorktree={() => switchMode('worktree')} />
+          <GitHistory projectId={projectId} repoArg={repoArg} status={status} statusError={statusError} busy={busy} runAction={runAction} openDialog={setDialog} localOf={localOf} onOpenWorktree={() => switchMode('worktree')} />
         )}
       </div>
       {dialog !== null && (
@@ -240,7 +346,7 @@ export function GitFrame() {
           status={status}
           close={() => setDialog(null)}
           runAction={runAction}
-          reloadStatus={() => loadStatus(projectId)}
+          reloadStatus={() => { if (selectedRepoDir !== null) loadStatus(projectId, repoArg) }}
         />
       )}
     </div>
@@ -251,6 +357,7 @@ export function GitFrame() {
 
 interface GitHistoryProps {
   projectId: string
+  repoArg?: string
   status: GitRepoStatus | null
   statusError: string
   busy: boolean
@@ -263,7 +370,7 @@ interface GitHistoryProps {
 
 function GitHistory(props: GitHistoryProps) {
   const t = useI18n()
-  const { projectId, status, statusError, busy, runAction, openDialog, localOf, onOpenWorktree } = props
+  const { projectId, repoArg, status, statusError, busy, runAction, openDialog, localOf, onOpenWorktree } = props
   const [commits, setCommits] = useState<GitCommitInfo[]>([])
   const [logError, setLogError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -280,10 +387,21 @@ function GitHistory(props: GitHistoryProps) {
   const [ctxCommit, setCtxCommit] = useState<{ x: number; y: number; hash: string } | null>(null)
   const nullBtnRef = useRef<HTMLButtonElement>(null)
 
+  useEffect(() => {
+    setSel(null)
+    setLogBranch(null)
+    setDetail(null)
+    setDetailError('')
+    setFileDiff(null)
+  }, [projectId, repoArg])
+
   const loadLog = useCallback((): void => {
     setLoading(true)
-    void window.cwb
-      .gitLog(projectId, undefined, logBranch ?? undefined)
+    const p =
+      repoArg !== undefined
+        ? window.cwb.gitLog(projectId, undefined, logBranch ?? undefined, repoArg)
+        : window.cwb.gitLog(projectId, undefined, logBranch ?? undefined)
+    void p
       .then((r) => {
         if (r.ok) {
           setCommits(r.commits)
@@ -295,7 +413,7 @@ function GitHistory(props: GitHistoryProps) {
       })
       .catch((err: unknown) => setLogError(errMsg(err)))
       .finally(() => setLoading(false))
-  }, [projectId, logBranch])
+  }, [projectId, repoArg, logBranch])
 
   useEffect(loadLog, [loadLog])
   useEffect(() => {
@@ -310,8 +428,11 @@ function GitHistory(props: GitHistoryProps) {
       return
     }
     setDetailLoading(true)
-    void window.cwb
-      .gitCommitDetail(projectId, sel)
+    const p =
+      repoArg !== undefined
+        ? window.cwb.gitCommitDetail(projectId, sel, repoArg)
+        : window.cwb.gitCommitDetail(projectId, sel)
+    void p
       .then((r) => {
         if (r.ok) {
           setDetailError('')
@@ -326,10 +447,14 @@ function GitHistory(props: GitHistoryProps) {
         setDetail({ hash: sel, message: '', author: '', date: '', files: [] })
       })
       .finally(() => setDetailLoading(false))
-  }, [sel, projectId])
+  }, [sel, projectId, repoArg])
 
   const openFileDiff = (hash: string, path: string): void => {
-    void window.cwb.gitCommitFileDiff(projectId, hash, path).then((r) => {
+    const p =
+      repoArg !== undefined
+        ? window.cwb.gitCommitFileDiff(projectId, hash, path, repoArg)
+        : window.cwb.gitCommitFileDiff(projectId, hash, path)
+    void p.then((r) => {
       if (r.ok) setFileDiff({ hash, path, detail: r.detail })
     })
   }

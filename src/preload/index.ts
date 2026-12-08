@@ -304,12 +304,16 @@ const api: CWBApi = {
   compressRemote: (cid, dir, name, entries) =>
     ipcRenderer.invoke(IpcChannels.FilesCompress, cid, dir, name, entries) as Promise<void>,
   // v2.2.5 Git 管理
-  gitStatus: (projectId) => ipcRenderer.invoke(IpcChannels.GitStatus, projectId),
-  gitLog: (projectId, limit, branch) => ipcRenderer.invoke(IpcChannels.GitLog, projectId, limit, branch),
-  gitCommitDetail: (projectId, hash) => ipcRenderer.invoke(IpcChannels.GitCommitDetail, projectId, hash),
-  gitCommitFileDiff: (projectId, hash, path) =>
-    ipcRenderer.invoke(IpcChannels.GitCommitFileDiff, projectId, hash, path),
-  gitAction: (projectId, action) => ipcRenderer.invoke(IpcChannels.GitAction, projectId, action),
+  gitListRepos: (projectId) => ipcRenderer.invoke(IpcChannels.GitListRepos, projectId),
+  gitStatus: (projectId, repoDir) => ipcRenderer.invoke(IpcChannels.GitStatus, projectId, repoDir),
+  gitLog: (projectId, limit, branch, repoDir) =>
+    ipcRenderer.invoke(IpcChannels.GitLog, projectId, limit, branch, repoDir),
+  gitCommitDetail: (projectId, hash, repoDir) =>
+    ipcRenderer.invoke(IpcChannels.GitCommitDetail, projectId, hash, repoDir),
+  gitCommitFileDiff: (projectId, hash, path, repoDir) =>
+    ipcRenderer.invoke(IpcChannels.GitCommitFileDiff, projectId, hash, path, repoDir),
+  gitAction: (projectId, action, repoDir) =>
+    ipcRenderer.invoke(IpcChannels.GitAction, projectId, action, repoDir),
   /**
    * v2.2.6（用户实测右键+Ctrl+V 粘贴双双失效）：剪贴板经 main 进程 Electron
    * clipboard（IPC）——renderer 的 navigator.clipboard 受权限/瞬时手势/焦点约束

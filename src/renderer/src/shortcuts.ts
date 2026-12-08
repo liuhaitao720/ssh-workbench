@@ -14,6 +14,7 @@
 
 import type { MessageKey } from './i18n'
 import { resolveTerminalTarget, useAppStore } from './store'
+import { resolveGitWorkbenchTarget } from './components/CommandPalette'
 
 /** 条目在哪个域分发：terminal = 终端白名单（xterm 自定义按键处理器）；page = window 冒泡监听 */
 export type ShortcutScope = 'terminal' | 'page' | 'both'
@@ -96,9 +97,9 @@ function openShortcutSheet(): void {
   s.setShortcutSheetOpen(true)
 }
 
-/** 与 App.tsx 的 Ctrl+Shift+D effect 同一目标解析：Git 面板未开时取选中项目，再退首个 git 项目 */
-function gitTarget(s: Pick<StoreState, 'projects' | 'selectedProjectId'>): string | null {
-  return s.selectedProjectId ?? s.projects.find((p) => p.isGit)?.id ?? null
+/** 与顶部 Git 胶囊 / 命令面板同一目标解析（任务上下文优先，避免快捷键回退到本机第一个 git 项目） */
+function gitTarget(s: StoreState): string | null {
+  return resolveGitWorkbenchTarget(s)
 }
 
 /**

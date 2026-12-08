@@ -128,21 +128,23 @@ export function resolveGitWorkbenchTarget(
   s: Pick<StoreState, 'projects' | 'selectedProjectId' | 'gitPanel' | 'tasks' | 'activeTaskId'> &
     Partial<Pick<StoreState, 'activeTermLocalId' | 'termLocals'>>
 ): string | null {
+  // 任务上下文优先（v2.3.0 真机验收 2026-11-30 + v2.6.x 再更正）：当前前台任务的
+  // 项目始终先于「已开面板的旧目标」——否则从任务切到 Git 时面板停在最初
+  // 打开的项目（往往是 Windows 本机第一个 git 项目），而非用户期望的当前任务项目。
+  // 即使项目根目录本身非 git（如多仓库容器目录），也锁定当前任务项目并在面板内扫描子仓库，
+  // 绝不静默回退到其他项目的 git 仓库。
+  const task = s.tasks.find((x) => x.id === s.activeTaskId)
+  if (task !== undefined) {
+    const byTask = s.projects.find((p) => p.id === task.projectId)
+    if (byTask !== undefined) return byTask.id
+  }
   if (s.gitPanel !== null) return s.gitPanel.projectId
   if (s.activeTermLocalId !== undefined && s.activeTermLocalId !== null && s.termLocals !== undefined) {
     const term = s.termLocals.find((t) => t.id === s.activeTermLocalId)
     if (term !== undefined) {
-      const byTerm = s.projects.find((p) => p.id === term.projectId && p.isGit)
+      const byTerm = s.projects.find((p) => p.id === term.projectId)
       if (byTerm !== undefined) return byTerm.id
     }
-  }
-  // v2.3.0 真机验收更正（2026-11-30，所有者反馈「顶部 Git 打开的是本地 git 项目而不是当前项目」）：
-  // 与右缘竖条 reviewEntry 同语义——任务上下文优先：当前前台任务的项目（isGit）→
-  // 选中项目（isGit）→ 首个 git 项目；都没有则 null（胶囊 aria-disabled）
-  const task = s.tasks.find((x) => x.id === s.activeTaskId)
-  if (task !== undefined) {
-    const byTask = s.projects.find((p) => p.id === task.projectId && p.isGit)
-    if (byTask !== undefined) return byTask.id
   }
   const bySel = s.projects.find((p) => p.id === s.selectedProjectId && p.isGit)
   if (bySel !== undefined) return bySel.id
@@ -317,8 +319,9 @@ export function openGitWorkbench(
 ): void {
   const target = resolveGitWorkbenchTarget(s)
   if (target === null) return
-  // 已开则置前。不做那条快捷键的「已在前台 → 回终端」切换——命令的名义是「打开」
-  if (s.gitPanel !== null) s.activateGit()
+  // 已开同一项目则置前；已开但目标项目变化（如切换任务）则重新 openGitPanel 跟随。
+  // 不做那条快捷键的「已在前台 → 回终端」切换——命令的名义是「打开」
+  if (s.gitPanel !== null && s.gitPanel.projectId === target) s.activateGit()
   else s.openGitPanel(target)
 }
 

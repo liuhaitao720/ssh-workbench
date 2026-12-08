@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   branchesArgs,
@@ -7,14 +10,17 @@ import {
   cherryPickArgs,
   createBranchArgs,
   deleteBranchArgs,
+  discoverLocalGitRepos,
   isSafeHash,
   isSafeRef,
   isSafeRemoteName,
   isSafeRemoteUrl,
+  isWithinProjectDir,
   logArgs,
   mergeArgs,
   parseBranches,
   parseCommitDetail,
+  parseDiscoveredGitRepos,
   parseLog,
   parseNameStatus,
   parseNumstatMap,
@@ -198,5 +204,44 @@ describe('v2.2.5 命令构造（模式旗标）', () => {
     expect(br).toContain('feature/x')
     expect(br).not.toContain('--all')
     expect(logArgs(50, '')).toContain('--all') // 空串=全分支
+  })
+
+  it('isWithinProjectDir：POSIX 与 Windows 路径归属校验及穿越防护', () => {
+    expect(isWithinProjectDir('/home/dev/nic', '/home/dev/nic')).toBe(true)
+    expect(isWithinProjectDir('/home/dev/nic', '/home/dev/nic/sub/repoA')).toBe(true)
+    expect(isWithinProjectDir('/home/dev/nic/', '/home/dev/nic/repoB')).toBe(true)
+    expect(isWithinProjectDir('/home/dev/nic', '/home/dev/nic2/repo')).toBe(false)
+    expect(isWithinProjectDir('/home/dev/nic', '/home/dev/nic/../other')).toBe(false)
+    expect(isWithinProjectDir('/home/dev/nic', '/etc/passwd')).toBe(false)
+    expect(isWithinProjectDir('D:\\Work\\nic', 'd:\\work\\nic\\repoA')).toBe(true)
+    expect(isWithinProjectDir('D:\\Work\\nic', 'D:\\Work\\other')).toBe(false)
+  })
+
+  it('discoverLocalGitRepos：非 git 容器目录扫描子目录仓库并跳过 node_modules', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cwb-multirepo-'))
+    try {
+      mkdirSync(join(root, 'repo-a', '.git'), { recursive: true })
+      mkdirSync(join(root, 'group', 'repo-b', '.git'), { recursive: true })
+      mkdirSync(join(root, 'node_modules', 'pkg', '.git'), { recursive: true })
+      // worktree 形态 .git 文件
+      mkdirSync(join(root, 'repo-wt'), { recursive: true })
+      writeFileSync(join(root, 'repo-wt', '.git'), 'gitdir: ../repo-a/.git/worktrees/wt\n', 'utf8')
+      const repos = discoverLocalGitRepos(root, 'nic')
+      expect(repos.map((r) => r.relPath)).toEqual(['group/repo-b', 'repo-a', 'repo-wt'])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('parseDiscoveredGitRepos：解析远端 find 输出并按 relPath 排序', () => {
+    const out = [
+      '/home/dev/nic/sub/b/.git',
+      '/home/dev/nic/a/.git',
+      '/home/dev/nic/a/.git'
+    ].join('\n')
+    expect(parseDiscoveredGitRepos('/home/dev/nic', 'nic', out)).toEqual([
+      { name: 'a', relPath: 'a', dir: '/home/dev/nic/a' },
+      { name: 'sub/b', relPath: 'sub/b', dir: '/home/dev/nic/sub/b' }
+    ])
   })
 })

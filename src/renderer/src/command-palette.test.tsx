@@ -332,7 +332,7 @@ describe('indexPalette / searchPalette（纯函数）', () => {
     expect(withSel[0]?.detail).toBe('P1')
   })
 
-  it('「Git 工作台」目标与 App.tsx 快捷键 / 右缘竖条同一解析：已开面板项目 → 当前前台任务项目 → 选中项目 → 首个 git 项目；都没有则 disabled', () => {
+  it('「Git 工作台」目标与 App.tsx 快捷键 / 右缘竖条同一解析：当前前台任务项目 → 已开面板项目 → 选中项目 → 首个 git 项目；都没有则 disabled', () => {
     const projects = [
       makeProject({ id: 'plain', name: 'Plain', isGit: false }),
       makeProject({ id: 'gita', name: 'GitA', isGit: true }),
@@ -341,6 +341,11 @@ describe('indexPalette / searchPalette（纯函数）', () => {
     // 任务上下文优先（2026-11-30 真机验收更正：旧实现只看侧栏选中，真机打开了错误的仓库）
     const tasks = [makeTask({ id: 't1', projectId: 'gitb' })]
     expect(resolveGitWorkbenchTarget(src({ projects, tasks, activeTaskId: 't1', selectedProjectId: 'gita' }))).toBe('gitb')
+    // 已开面板停在旧项目时，前台任务项目仍优先（v2.6.x 修复：不再把 Git 面板钉在本机第一个仓库）
+    expect(resolveGitWorkbenchTarget(src({ projects, tasks, activeTaskId: 't1', gitPanel: { projectId: 'gita' } }))).toBe('gitb')
+    // 前台任务所属项目本身非 git（如包含多个子仓库的远程容器项目 nic）时，锁定该项目，绝不回落到本机第一个 git 项目
+    const tasksPlain = [makeTask({ id: 't-plain', projectId: 'plain' })]
+    expect(resolveGitWorkbenchTarget(src({ projects, tasks: tasksPlain, activeTaskId: 't-plain' }))).toBe('plain')
     expect(resolveGitWorkbenchTarget(src({ projects, selectedProjectId: 'gita' }))).toBe('gita')
     expect(resolveGitWorkbenchTarget(src({ projects, selectedProjectId: 'plain' }))).toBe('gita')
     expect(resolveGitWorkbenchTarget(src({ projects }))).toBe('gita')

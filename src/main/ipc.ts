@@ -39,6 +39,8 @@ import {
   cherryPickArgs,
   createBranchArgs,
   deleteBranchArgs,
+  discoverLocalGitRepos,
+  discoverRemoteGitReposCommand,
   gitCommitDetail,
   gitCurrentBranch,
   gitLog,
@@ -48,7 +50,9 @@ import {
   isSafeRef,
   isSafeRemoteName,
   isSafeRemoteUrl,
+  isWithinProjectDir,
   mergeArgs,
+  parseDiscoveredGitRepos,
   pullArgs,
   pushArgs,
   remoteAddArgs,
@@ -1326,7 +1330,13 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
   // 仅在注入真实/mock 连接时订阅（缺省 StubConnectionManager 桩不支持订阅——S1 语义）
   if (options.connection !== undefined) {
     connection.onStateChange((e) => {
-      if (e.state === 'connected') void runDeferredImports(e.connectionId)
+      if (e.state === 'connected') {
+        // 离线注册的项目 isGit=false 且 add() 不修正——连接就绪后补跑探测（function 声明提升，
+        // 定义见 remoteDirProbeCommand 之后）。否则这些项目被 gitRunnerFor 判为非仓库，
+        // Git 工作台回退到本机第一个 git 项目（Windows 客户端的仓库）。
+        void refreshRemoteGitFlags(e.connectionId)
+        void runDeferredImports(e.connectionId)
+      }
     })
   }
 
@@ -1338,6 +1348,23 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
   const remoteDirProbeCommand = (dir: string): string => {
     const script = `d=${posixQuote(dir)}; test -d "$d" && printf x; test -d "$d/.git" && printf g`
     return `bash -ic ${posixQuote(script)}`
+  }
+
+  /**
+   * 连接就绪后补跑远程项目 isGit 探测：离线注册时记录 isGit=false（探测挂起），
+   * ProjectStore.add 对既有记录不更新——不补跑则这些项目永远进不了 Git 工作台。
+   * 单项目失败不阻断其余；下次连接成功可再补。
+   */
+  async function refreshRemoteGitFlags(connectionId: string): Promise<void> {
+    for (const project of projects.list()) {
+      if (project.connectionId !== connectionId) continue
+      try {
+        const probe = await connection.exec(connectionId, remoteDirProbeCommand(project.dir))
+        projects.setGit(project.id, probe.stdout.includes('g'))
+      } catch {
+        // 单项目探测失败不阻断其余（下次连接成功可再补）
+      }
+    }
   }
 
   async function addProject(dir: string, connectionId?: string): Promise<ProjectRecord> {
@@ -2125,23 +2152,51 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   )
 
   // ── v2.2.5 Git 管理（IDEA Git 工具窗式；git 自带命令；本地/远程同源 GitRunner）──
-  /** 项目 → GitRunner（远程项目经 connection.exec，cwd=项目目录；非 git 项目 null） */
-  const gitRunnerFor = (projectId: string): { runner: GitRunner; dir: string } | null => {
+  /** 项目 → GitRunner（支持显式子仓库 repoDir，须位于项目目录内；缺省则要求 project.isGit） */
+  const gitRunnerFor = (projectId: string, repoDir?: unknown): { runner: GitRunner; dir: string } | null => {
     const project = projects.get(projectId)
-    if (project === undefined || project.isGit !== true) return null
+    if (project === undefined) return null
+    let targetDir = project.dir
+    if (typeof repoDir === 'string' && repoDir.trim() !== '') {
+      const trimmed = repoDir.trim()
+      if (!isWithinProjectDir(project.dir, trimmed)) return null
+      targetDir = trimmed
+    } else if (project.isGit !== true) {
+      return null
+    }
     const runner =
       project.connectionId !== undefined && project.connectionId !== ''
-        ? remoteGitRunner(project.dir, (cmd) => ctx.connection.exec(project.connectionId!, cmd))
-        : localGitRunner(project.dir)
-    return { runner, dir: project.dir }
+        ? remoteGitRunner(targetDir, (cmd) => ctx.connection.exec(project.connectionId!, cmd))
+        : localGitRunner(targetDir)
+    return { runner, dir: targetDir }
   }
   const gitErr = (err: unknown): { ok: false; error: string } => ({
     ok: false,
     error: err instanceof Error ? err.message : String(err)
   })
 
-  ipcMain.handle(IpcChannels.GitStatus, async (_e, projectId: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId) : null
+  ipcMain.handle(IpcChannels.GitListRepos, async (_e, projectId: unknown) => {
+    const project = typeof projectId === 'string' ? projects.get(projectId) : undefined
+    if (project === undefined) return { ok: false, error: 'git: project not found' }
+    if (project.isGit) {
+      return { ok: true, repos: [{ name: project.name, relPath: '.', dir: project.dir }] }
+    }
+    try {
+      if (project.connectionId !== undefined && project.connectionId !== '') {
+        const res = await ctx.connection.exec(project.connectionId, discoverRemoteGitReposCommand(project.dir))
+        if (res.code !== 0 && res.stdout.trim() === '') {
+          return { ok: false, error: res.stderr.trim() || `git repo scan failed (exit ${res.code})` }
+        }
+        return { ok: true, repos: parseDiscoveredGitRepos(project.dir, project.name, res.stdout) }
+      }
+      return { ok: true, repos: discoverLocalGitRepos(project.dir, project.name) }
+    } catch (err) {
+      return gitErr(err)
+    }
+  })
+
+  ipcMain.handle(IpcChannels.GitStatus, async (_e, projectId: unknown, repoDir?: unknown) => {
+    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     try {
       const current = await gitCurrentBranch(g.runner)
@@ -2151,8 +2206,8 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     }
   })
 
-  ipcMain.handle(IpcChannels.GitLog, async (_e, projectId: unknown, limit: unknown, branch: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId) : null
+  ipcMain.handle(IpcChannels.GitLog, async (_e, projectId: unknown, limit: unknown, branch: unknown, repoDir?: unknown) => {
+    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     const n =
       typeof limit === 'number' && Number.isInteger(limit) && limit >= 10 && limit <= 1000 ? limit : 200
@@ -2169,8 +2224,8 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     }
   })
 
-  ipcMain.handle(IpcChannels.GitCommitDetail, async (_e, projectId: unknown, hash: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId) : null
+  ipcMain.handle(IpcChannels.GitCommitDetail, async (_e, projectId: unknown, hash: unknown, repoDir?: unknown) => {
+    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     if (typeof hash !== 'string' || !isSafeHash(hash)) return { ok: false, error: 'git: invalid hash' }
     try {
@@ -2180,8 +2235,8 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     }
   })
 
-  ipcMain.handle(IpcChannels.GitCommitFileDiff, async (_e, projectId: unknown, hash: unknown, path: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId) : null
+  ipcMain.handle(IpcChannels.GitCommitFileDiff, async (_e, projectId: unknown, hash: unknown, path: unknown, repoDir?: unknown) => {
+    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     if (typeof hash !== 'string' || !isSafeHash(hash) || typeof path !== 'string' || path === '') {
       return { ok: false, error: 'git: invalid commit-file-diff args' }
@@ -2195,8 +2250,8 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   })
 
   /** 动作统一分发：逐 op 白名单校验（ref/hash/名称/URL）→ args → 执行 */
-  ipcMain.handle(IpcChannels.GitAction, async (_e, projectId: unknown, action: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId) : null
+  ipcMain.handle(IpcChannels.GitAction, async (_e, projectId: unknown, action: unknown, repoDir?: unknown) => {
+    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     if (typeof action !== 'object' || action === null) return { ok: false, error: 'git: invalid action' }
     const a = action as GitActionPayload

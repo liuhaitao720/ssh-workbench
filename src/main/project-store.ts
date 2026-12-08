@@ -56,6 +56,20 @@ export class ProjectStore {
     return true
   }
 
+  /**
+   * 更新已有项目的 git 标记（远程项目离线注册时 isGit=false，连接就绪后补跑探测用）。
+   * add() 对同 dir+connectionId 的既有记录直接返回、不会修正 isGit，故独立提供更新口。
+   */
+  setGit(id: string, isGit: boolean): boolean {
+    const all = this.load()
+    const idx = all.findIndex((p) => p.id === id)
+    if (idx < 0) return false
+    if (all[idx]!.isGit === isGit) return true
+    all[idx] = { ...all[idx]!, isGit }
+    this.save(all)
+    return true
+  }
+
   /** 仅改 name 字段；不存在返回 undefined（由调用方决定报错语义） */
   rename(id: string, name: string): ProjectRecord | undefined {
     const all = this.load()
