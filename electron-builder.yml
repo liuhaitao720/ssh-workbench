@@ -6,12 +6,25 @@ directories:
 # node-pty 1.1.0 为 NAPI prebuild（prebuilds/win32-x64），node/electron ABI 通用，
 # 无需 @electron/rebuild 重编（其 headers 下载在本机网络环境 hang）；asarUnpack 已覆盖
 npmRebuild: false
+electronLanguages:
+  - zh-CN
+  - en-US
 files:
   - out/**
+  - '!node_modules/nan/**'
+  - '!node_modules/node-addon-api/**'
+  - '!node_modules/node-pty/{third_party,deps,src,scripts}/**'
+  - '!node_modules/node-pty/lib/**/*.{map,test.js}'
+  - '!node_modules/node-pty/build/{Makefile,config.gypi,Release/obj.target/**}'
+  - '!node_modules/node-pty/prebuilds/darwin-*/**'
 asarUnpack:
   - "**/*.node"
   - node_modules/node-pty/**
 win:
+  files:
+    - out/**
+    - '!node_modules/node-pty/prebuilds/{win32-arm64,linux-*}/**'
+    - '!node_modules/node-pty/build/Release/conpty/**'
   target:
     - nsis
     - zip
@@ -22,6 +35,9 @@ win:
 # 注意：linux 包必须在 Linux 环境构建（node_modules 的 node-pty 原生产物随宿主平台，
 # Windows 上交叉打 linux 包会打进 win32 二进制 → 运行时 require pty.node 失败）。
 linux:
+  files:
+    - out/**
+    - '!node_modules/node-pty/prebuilds/win32-*/**'
   icon: assets/icon-512.png
   category: Development
   maintainer: Liu Haitao <liuhaitao720@users.noreply.github.com>
