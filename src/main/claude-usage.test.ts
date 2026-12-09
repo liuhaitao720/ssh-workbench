@@ -6,12 +6,14 @@ import { describe, expect, it } from 'vitest'
 import {
   MODEL_WINDOW_TOKENS,
   readClaudeTotalTokens,
+  readClaudeUsageDetail,
   readObservedModels,
   readRecentUserTexts,
   readUsageSnapshot,
   readWrittenFiles,
   readWrittenFilesWithTime,
   sessionFileFor,
+  sumClaudeUsageDetail,
   sumClaudeUsageLines
 } from './claude-usage'
 
@@ -194,6 +196,14 @@ describe('会话写入追踪（readWrittenFiles）', () => {
     writeFileSync(f, lines.join('\n') + '\n')
     expect(readClaudeTotalTokens(f)).toBe(650 + 1550)
     expect(sumClaudeUsageLines(lines)).toBe(650 + 1550)
+    expect(readClaudeUsageDetail(f)).toEqual({
+      totalTokens: 2200,
+      breakdown: { input: 500, cacheWrite: 200, cacheRead: 1300, output: 200 }
+    })
+    expect(sumClaudeUsageDetail(lines)).toEqual({
+      totalTokens: 2200,
+      breakdown: { input: 500, cacheWrite: 200, cacheRead: 1300, output: 200 }
+    })
     expect(readClaudeTotalTokens(join(tmpdir(), `missing-${Date.now()}.jsonl`))).toBeNull()
   })
 })

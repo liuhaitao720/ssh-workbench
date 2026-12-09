@@ -7,7 +7,7 @@ import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
-import type { AgentUsageSnapshot } from '../shared/types'
+import type { AgentUsageSnapshot, ClaudeTokenBreakdown } from '../shared/types'
 import { usageSampleKey } from '../shared/usage-sample-key'
 
 /** claude 会话目录编码：非字母数字一律 '-'（与 ~/.claude/projects 实际命名一致） */
@@ -84,7 +84,12 @@ export function readUsageSnapshot(
   return { tokens: null, model: null }
 }
 
-function accumulateClaudeUsageLine(line: string, seen: Map<string, number>): void {
+export interface ClaudeUsageDetail {
+  totalTokens: number
+  breakdown: ClaudeTokenBreakdown
+}
+
+function accumulateClaudeUsageLine(line: string, seen: Map<string, ClaudeTokenBreakdown>): void {
   if (line === '' || !line.includes('"usage"')) return
   try {
     const o = JSON.parse(line) as {
@@ -102,41 +107,56 @@ function accumulateClaudeUsageLine(line: string, seen: Map<string, number>): voi
     }
     const u = o.message?.usage
     if (u === undefined) return
-    const total =
-      (u.input_tokens ?? 0) +
-      (u.cache_creation_input_tokens ?? 0) +
-      (u.cache_read_input_tokens ?? 0) +
-      (u.output_tokens ?? 0)
     const key = usageSampleKey(line, o.message?.id, o.requestRef, o.uuid)
-    seen.set(key, total)
+    seen.set(key, {
+      input: u.input_tokens ?? 0,
+      cacheWrite: u.cache_creation_input_tokens ?? 0,
+      cacheRead: u.cache_read_input_tokens ?? 0,
+      output: u.output_tokens ?? 0
+    })
   } catch {
     /* 半行/坏行跳过 */
   }
 }
 
-/** 汇总多行 Claude jsonl 中的累计 token（按 sampleKey 去重后求和）；无有效 usage 返回 null */
-export function sumClaudeUsageLines(lines: readonly string[]): number | null {
-  const seen = new Map<string, number>()
+function summarizeClaudeSeen(seen: Map<string, ClaudeTokenBreakdown>): ClaudeUsageDetail | null {
+  if (seen.size === 0) return null
+  const breakdown: ClaudeTokenBreakdown = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }
+  for (const v of seen.values()) {
+    breakdown.input += v.input
+    breakdown.cacheWrite += v.cacheWrite
+    breakdown.cacheRead += v.cacheRead
+    breakdown.output += v.output
+  }
+  const totalTokens = breakdown.input + breakdown.cacheWrite + breakdown.cacheRead + breakdown.output
+  return { totalTokens, breakdown }
+}
+
+/** 汇总多行 Claude jsonl 中的累计 token 与按用途分项（按 sampleKey 去重后求和）；无有效 usage 返回 null */
+export function sumClaudeUsageDetail(lines: readonly string[]): ClaudeUsageDetail | null {
+  const seen = new Map<string, ClaudeTokenBreakdown>()
   for (const line of lines) {
     accumulateClaudeUsageLine(line, seen)
   }
-  if (seen.size === 0) return null
-  let total = 0
-  for (const v of seen.values()) total += v
-  return total
+  return summarizeClaudeSeen(seen)
+}
+
+/** 汇总多行 Claude jsonl 中的累计 token（按 sampleKey 去重后求和）；无有效 usage 返回 null */
+export function sumClaudeUsageLines(lines: readonly string[]): number | null {
+  return sumClaudeUsageDetail(lines)?.totalTokens ?? null
 }
 
 const TOTAL_CHUNK_BYTES = 256 * 1024
 
 /**
- * 统计 Claude 会话 jsonl 的当前任务累计消耗 token 总量（input + cache_creation + cache_read + output），
+ * 统计 Claude 会话 jsonl 的当前任务累计消耗 token 总量与分项，
  * 按 message.id/sampleKey 去重，分块流式读取以控制内存。
  */
-export function readClaudeTotalTokens(file: string): number | null {
+export function readClaudeUsageDetail(file: string): ClaudeUsageDetail | null {
   if (!existsSync(file)) return null
   const size = statSync(file).size
   if (size <= 0) return null
-  const seen = new Map<string, number>()
+  const seen = new Map<string, ClaudeTokenBreakdown>()
   const buf = Buffer.allocUnsafe(Math.min(size, TOTAL_CHUNK_BYTES))
   const decoder = new StringDecoder('utf8')
   const fd = openSync(file, 'r')
@@ -157,10 +177,15 @@ export function readClaudeTotalTokens(file: string): number | null {
   } finally {
     closeSync(fd)
   }
-  if (seen.size === 0) return null
-  let total = 0
-  for (const v of seen.values()) total += v
-  return total
+  return summarizeClaudeSeen(seen)
+}
+
+/**
+ * 统计 Claude 会话 jsonl 的当前任务累计消耗 token 总量（input + cache_creation + cache_read + output），
+ * 按 message.id/sampleKey 去重，分块流式读取以控制内存。
+ */
+export function readClaudeTotalTokens(file: string): number | null {
+  return readClaudeUsageDetail(file)?.totalTokens ?? null
 }
 
 /** 4.4 内置模型窗口表：现行全系 200k；自由输入模型同按此回退 */

@@ -3,6 +3,7 @@ import type {
   AgyUsageBucket,
   AgyUsageGroup,
   AgyUsageResult,
+  ClaudeTokenBreakdown,
   CodeBuddyCreditPackage,
   CodeBuddyCreditsResult,
   TaskRecord
@@ -22,6 +23,35 @@ export function formatTokensInM(tokens: number | null | undefined): string {
   if (m >= 100) return `${m.toFixed(0)}M`
   if (m >= 10) return `${m.toFixed(1)}M`
   return `${m.toFixed(2)}M`
+}
+
+/** 将累计 token 数格式化为紧凑文本：≥1M 用 M，<1M 用 k；无数据返回 '—' */
+export function formatTokensCompact(tokens: number | null | undefined): string {
+  if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens < 0) {
+    return '—'
+  }
+  if (tokens >= 1_000_000) return formatTokensInM(tokens)
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`
+  return String(Math.round(tokens))
+}
+
+export type ClaudeTokenKind = keyof ClaudeTokenBreakdown
+
+/** 从四项分项中选出占比最高的主要消耗用途 */
+export function pickPrimaryClaudeTokenKind(
+  breakdown: ClaudeTokenBreakdown
+): { kind: ClaudeTokenKind; tokens: number } {
+  const entries: Array<[ClaudeTokenKind, number]> = [
+    ['cacheRead', breakdown.cacheRead],
+    ['input', breakdown.input],
+    ['cacheWrite', breakdown.cacheWrite],
+    ['output', breakdown.output]
+  ]
+  let best = entries[0]!
+  for (const entry of entries) {
+    if (entry[1] > best[1]) best = entry
+  }
+  return { kind: best[0], tokens: best[1] }
 }
 
 /** 格式化重置时间：5h 若与参考时间在同一天则只显示 HH:mm，否则显示 MM-DD HH:mm */
@@ -44,13 +74,64 @@ export function formatResetTime(iso: string | undefined, windowKind: string, now
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}`
 }
 
-function pickAgyGroup(groups: readonly AgyUsageGroup[], model: string | null | undefined): AgyUsageGroup | undefined {
-  if (groups.length === 0) return undefined
-  if (typeof model === 'string' && /claude|gpt/i.test(model)) {
-    const thirdParty = groups.find((g) => /claude|gpt/i.test(g.name))
-    if (thirdParty !== undefined) return thirdParty
+type AgyQuotaLevel = 'ok' | 'low' | 'empty' | 'disabled'
+
+interface AgyGroupSummary {
+  tag: string
+  vals: string
+  barPct: number
+  level: AgyQuotaLevel
+}
+
+function shortAgyGroupTag(name: string): string {
+  if (/gemini/i.test(name)) return 'Gem'
+  if (/claude|gpt|3p/i.test(name)) return 'C/G'
+  return name.slice(0, 3)
+}
+
+function orderAgyGroups(groups: readonly AgyUsageGroup[]): AgyUsageGroup[] {
+  const gemini = groups.find((g) => /gemini/i.test(g.name))
+  const thirdParty = groups.find((g) => /claude|gpt|3p/i.test(g.name))
+  const ordered: AgyUsageGroup[] = []
+  if (gemini !== undefined) ordered.push(gemini)
+  if (thirdParty !== undefined && thirdParty !== gemini) ordered.push(thirdParty)
+  for (const g of groups) {
+    if (!ordered.includes(g)) ordered.push(g)
   }
-  return groups.find((g) => /gemini/i.test(g.name)) ?? groups[0]
+  return ordered
+}
+
+export function summarizeAgyGroup(group: AgyUsageGroup): AgyGroupSummary {
+  const b5h = group.buckets.find((b) => b.window === '5h')
+  const bWk = group.buckets.find((b) => b.window === 'weekly')
+  const pct = (b: AgyUsageBucket | undefined): number | null =>
+    b === undefined || b.disabled === true ? null : Math.round(b.remainingFraction * 100)
+
+  const p5 = pct(b5h)
+  const pw = pct(bWk)
+  let vals: string
+  if (p5 !== null && pw !== null) vals = `${p5}/${pw}%`
+  else if (p5 !== null) vals = `${p5}%/—`
+  else if (pw !== null) vals = `—/${pw}%`
+  else vals = '—/—'
+
+  const enabled = [b5h, bWk].filter((b): b is AgyUsageBucket => b !== undefined && b.disabled !== true)
+  let barPct = 0
+  let level: AgyQuotaLevel = 'disabled'
+  if (enabled.length > 0) {
+    const minFrac = Math.min(...enabled.map((b) => b.remainingFraction))
+    barPct = Math.round(minFrac * 100)
+    if (barPct <= 0) level = 'empty'
+    else if (minFrac <= 0.2) level = 'low'
+    else level = 'ok'
+  }
+
+  return {
+    tag: shortAgyGroupTag(group.name),
+    vals,
+    barPct,
+    level
+  }
 }
 
 function formatAgyBucket(
@@ -184,30 +265,33 @@ export function TopUsageBadge({ task }: { task: TaskRecord }): React.JSX.Element
     const label5h = tr('tab.usage.agy5h')
     const labelWk = tr('tab.usage.agyWeekly')
     const disabledText = tr('tab.usage.agyDisabled')
-    let text = tr('tab.usage.agyLoading')
+    let fallbackText = tr('tab.usage.agyLoading')
     let title = tr('tab.usage.agyClickRefresh')
+    let summaries: AgyGroupSummary[] | null = null
+    let statusAttr: 'ok' | 'need-login' | 'unavailable' | 'loading' = 'loading'
 
     if (agyUsage !== null) {
       if (agyUsage.status === 'need-login') {
-        text = tr('tab.usage.agyNeedLogin')
-        title = `${text}\n${tr('tab.usage.agyClickRefresh')}`
+        statusAttr = 'need-login'
+        fallbackText = tr('tab.usage.agyNeedLogin')
+        title = `${fallbackText}\n${tr('tab.usage.agyClickRefresh')}`
       } else if (agyUsage.status === 'ok' && agyUsage.groups.length > 0) {
-        const primary = pickAgyGroup(agyUsage.groups, taskUsage?.model)
-        const b5h = primary?.buckets.find((b) => b.window === '5h')
-        const bWk = primary?.buckets.find((b) => b.window === 'weekly')
-        text = `${formatAgyBucket(b5h, label5h, disabledText)} · ${formatAgyBucket(bWk, labelWk, disabledText)}`
-        const lines = agyUsage.groups.map((g) => {
+        statusAttr = 'ok'
+        const ordered = orderAgyGroups(agyUsage.groups)
+        summaries = ordered.slice(0, 2).map(summarizeAgyGroup)
+        const lines = ordered.map((g) => {
           const g5 = formatAgyBucket(g.buckets.find((b) => b.window === '5h'), label5h, disabledText)
           const gw = formatAgyBucket(g.buckets.find((b) => b.window === 'weekly'), labelWk, disabledText)
           return `${g.name}: ${g5} · ${gw}`
         })
         title = `${lines.join('\n')}\n${tr('tab.usage.agyClickRefresh')}`
       } else {
-        text = tr('tab.usage.agyUnavailable')
+        statusAttr = 'unavailable'
+        fallbackText = tr('tab.usage.agyUnavailable')
         title =
           agyUsage.error !== undefined && agyUsage.error !== ''
-            ? `${text} (${agyUsage.error})\n${tr('tab.usage.agyClickRefresh')}`
-            : `${text}\n${tr('tab.usage.agyClickRefresh')}`
+            ? `${fallbackText} (${agyUsage.error})\n${tr('tab.usage.agyClickRefresh')}`
+            : `${fallbackText}\n${tr('tab.usage.agyClickRefresh')}`
       }
     }
 
@@ -217,29 +301,51 @@ export function TopUsageBadge({ task }: { task: TaskRecord }): React.JSX.Element
         className="tab-cap-btn tab-cap-usage"
         data-testid="tab-usage"
         data-agent="agy"
+        data-status={statusAttr}
         data-loading={agyLoading ? 'true' : undefined}
         title={title}
         onClick={() => void loadAgyUsage(true)}
       >
-        <span className="tab-cap-usage-text">{text}</span>
+        {summaries !== null ? (
+          <span className="tab-cap-agy-grid">
+            {summaries.map((s) => (
+              <span key={s.tag} className="tab-cap-agy-group" data-level={s.level}>
+                <span className="tab-cap-agy-row">
+                  <span className="tab-cap-agy-tag">{s.tag}</span>
+                  <span className="tab-cap-agy-vals">{s.vals}</span>
+                </span>
+                <span className="tab-cap-agy-bar" aria-hidden="true">
+                  <span className="tab-cap-agy-fill" style={{ width: `${s.barPct}%` }} />
+                </span>
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span className="tab-cap-usage-text">{fallbackText}</span>
+        )}
       </button>
     )
   }
 
   if (agentId === 'codebuddy') {
     let text = tr('tab.usage.codebuddyLoading')
+    let expireText = ''
     let title = tr('tab.usage.codebuddyClickRefresh')
+    let statusAttr: 'ok' | 'need-login' | 'unavailable' | 'loading' = 'loading'
     if (credits !== null) {
       if (credits.status === 'need-login') {
+        statusAttr = 'need-login'
         text = tr('tab.usage.codebuddyNeedLogin')
         title = `${text}\n${tr('tab.usage.codebuddyClickRefresh')}`
       } else if (credits.status === 'ok') {
+        statusAttr = 'ok'
         const exp = formatExpiry(credits.expireAt)
-        const expire = exp === '' ? '' : tr('tab.usage.codebuddyExpire', { value: exp })
-        text = tr('tab.usage.codebuddyLabel', { value: formatCredits(credits.remaining), expire })
+        expireText = exp === '' ? '' : tr('tab.usage.codebuddyExpire', { value: exp }).replace(/^\s*·\s*/, '')
+        text = tr('tab.usage.codebuddyLabel', { value: formatCredits(credits.remaining), expire: '' })
         const lines = creditLines(credits.packages)
         title = `${tr('tab.usage.codebuddyAccount', { value: formatCredits(credits.remaining) })}\n${lines.join('\n')}\n${tr('tab.usage.codebuddyClickRefresh')}\n${CODEBUDDY_CREDITS_URL}`
       } else {
+        statusAttr = 'unavailable'
         text = tr('tab.usage.codebuddyUnavailable')
         title = `${text}${credits.error !== undefined && credits.error !== '' ? ` (${credits.error})` : ''}\n${tr('tab.usage.codebuddyClickRefresh')}\n${CODEBUDDY_CREDITS_URL}`
       }
@@ -250,17 +356,67 @@ export function TopUsageBadge({ task }: { task: TaskRecord }): React.JSX.Element
         className="tab-cap-btn tab-cap-usage"
         data-testid="tab-usage"
         data-agent="codebuddy"
+        data-status={statusAttr}
         data-loading={creditsLoading ? 'true' : undefined}
         title={title}
         onClick={() => void loadCredits(true)}
       >
-        <span className="tab-cap-usage-text">{text}</span>
+        {expireText !== '' ? (
+          <span className="tab-cap-cb-row">
+            <span className="tab-cap-usage-text">{text}</span>
+            <span className="tab-cap-cb-exp">{` ${expireText}`}</span>
+          </span>
+        ) : (
+          <span className="tab-cap-usage-text">{text}</span>
+        )}
       </button>
     )
   }
 
-  // 默认 Claude CLI：统计当前任务消耗 token 数量（以 M 为单位）
+  // 默认 Claude CLI：总消耗 + 主要消耗（含用途标签，如 读缓存 / 新输入 / 写缓存 / 输出）
   const total = taskUsage?.totalTokens ?? null
+  const breakdown = taskUsage?.tokenBreakdown ?? null
+
+  if (total !== null && total !== undefined && breakdown !== null && total > 0) {
+    const primary = pickPrimaryClaudeTokenKind(breakdown)
+    const primaryLabel = tr(`tab.usage.claudeKind.${primary.kind}`)
+    const primaryPct = Math.min(100, Math.round((primary.tokens / total) * 100))
+    const title = tr('tab.usage.claudeDetailTitle', {
+      total: total.toLocaleString(),
+      primary: `${primaryLabel} ${primary.tokens.toLocaleString()}`,
+      pct: String(primaryPct),
+      input: breakdown.input.toLocaleString(),
+      cacheWrite: breakdown.cacheWrite.toLocaleString(),
+      cacheRead: breakdown.cacheRead.toLocaleString(),
+      output: breakdown.output.toLocaleString()
+    })
+
+    return (
+      <span className="tab-cap-usage" data-testid="tab-usage" data-agent="claude" title={title}>
+        <span className="tab-cap-agy-grid">
+          <span className="tab-cap-agy-group tab-cap-claude-total">
+            <span className="tab-cap-agy-row">
+              <span className="tab-cap-agy-tag">{tr('tab.usage.claudeTotalShort')}</span>
+              <span className="tab-cap-agy-vals">{formatTokensCompact(total)}</span>
+            </span>
+            <span className="tab-cap-agy-bar" aria-hidden="true">
+              <span className="tab-cap-agy-fill tab-cap-claude-fill-muted" style={{ width: '100%' }} />
+            </span>
+          </span>
+          <span className="tab-cap-agy-group tab-cap-claude-primary">
+            <span className="tab-cap-agy-row">
+              <span className="tab-cap-agy-tag">{primaryLabel}</span>
+              <span className="tab-cap-agy-vals">{formatTokensCompact(primary.tokens)}</span>
+            </span>
+            <span className="tab-cap-agy-bar" aria-hidden="true">
+              <span className="tab-cap-agy-fill tab-cap-claude-fill" style={{ width: `${primaryPct}%` }} />
+            </span>
+          </span>
+        </span>
+      </span>
+    )
+  }
+
   const formatted = formatTokensInM(total)
   const title =
     total !== null && total !== undefined
@@ -268,12 +424,7 @@ export function TopUsageBadge({ task }: { task: TaskRecord }): React.JSX.Element
       : tr('tab.usage.claudeEmptyTitle')
 
   return (
-    <span
-      className="tab-cap-usage"
-      data-testid="tab-usage"
-      data-agent="claude"
-      title={title}
-    >
+    <span className="tab-cap-usage" data-testid="tab-usage" data-agent="claude" title={title}>
       <span className="tab-cap-usage-text">{tr('tab.usage.claudeLabel', { value: formatted })}</span>
     </span>
   )

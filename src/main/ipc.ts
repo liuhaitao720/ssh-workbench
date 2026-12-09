@@ -111,13 +111,13 @@ import { mainLanguage, setMainLanguage } from './language'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
 import { TermLocalManager, type TermLocalSession } from './term-local'
 import {
-  readClaudeTotalTokens,
+  readClaudeUsageDetail,
   readUsageSnapshot,
   readObservedModels,
   readRecentUserTexts,
   readWrittenFiles,
   readWrittenFilesWithTime,
-  sumClaudeUsageLines
+  sumClaudeUsageDetail
 } from './claude-usage'
 import { getAdapter } from './agents/registry'
 import { fetchAgyUsage, resolveAgyConversationId, sessionFileForAgy } from './agents/agy'
@@ -2758,7 +2758,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
           ? (resolveLocalTaskSessionFile(task) ?? agent.sessionFile(cwd, sessionId))
           : agent.sessionFile(cwd, sessionId)
       const snap = readUsageSnapshot(file, (line) => agent.parseUsageLine(line))
-      const totalTokens = agent.id === 'claude' ? readClaudeTotalTokens(file) : undefined
+      const claudeDetail = agent.id === 'claude' ? readClaudeUsageDetail(file) : undefined
       // T1：采样驱动治理（仅在 frontmost 任务轮询到用量时发生）；v2.6 预置任务级窗口优先，agy 默认 1M
       if (typeof taskId === 'string' && taskId !== '') {
         const win = effectiveContextWindowOf(task ?? { agentId: resolvedAgentId }, ctx.appSettings.get().contextWindowTokens)
@@ -2768,7 +2768,9 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       return {
         ...snap,
         idle: taskIdle(taskId),
-        ...(totalTokens !== undefined ? { totalTokens } : {})
+        ...(claudeDetail !== undefined
+          ? { totalTokens: claudeDetail?.totalTokens ?? null, tokenBreakdown: claudeDetail?.breakdown ?? null }
+          : {})
       }
     }
   )
@@ -2810,12 +2812,14 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
               const decision = tokenGovernor.observe(taskId, snap, win)
               if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
             }
-            const totalTokens = agent.id === 'claude' ? sumClaudeUsageLines(lines) : undefined
+            const claudeDetail = agent.id === 'claude' ? sumClaudeUsageDetail(lines) : undefined
             return {
               tokens: snap.tokens,
               model: snap.model,
               idle: taskIdle(taskId),
-              ...(totalTokens !== undefined ? { totalTokens } : {})
+              ...(claudeDetail !== undefined
+                ? { totalTokens: claudeDetail?.totalTokens ?? null, tokenBreakdown: claudeDetail?.breakdown ?? null }
+                : {})
             }
           }
         }

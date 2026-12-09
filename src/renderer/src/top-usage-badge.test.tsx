@@ -7,7 +7,10 @@ import {
   formatCredits,
   formatExpiry,
   formatResetTime,
-  formatTokensInM
+  formatTokensCompact,
+  formatTokensInM,
+  pickPrimaryClaudeTokenKind,
+  summarizeAgyGroup
 } from './components/TopUsageBadge'
 import { useLanguageStore } from './i18n'
 import { useAppStore } from './store'
@@ -38,7 +41,34 @@ describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
     expect(formatTokensInM(123_400_000)).toBe('123M')
   })
 
-  it('Claude CLI：展示当前任务累计消耗 token（M 为单位）', () => {
+  it('Claude CLI：展示总消耗与主要消耗用途（如 读缓存），tooltip 含四项明细', () => {
+    expect(formatTokensCompact(185_400)).toBe('185k')
+    expect(formatTokensCompact(1_250_000)).toBe('1.25M')
+    expect(
+      pickPrimaryClaudeTokenKind({ input: 40_000, cacheWrite: 100_000, cacheRead: 1_060_000, output: 50_000 })
+    ).toEqual({ kind: 'cacheRead', tokens: 1_060_000 })
+
+    const task = makeTask({ id: 't-claude-detail', projectId: 'p1', agentId: 'claude' })
+    useAppStore.setState({
+      tasks: [task],
+      usageByTask: {
+        't-claude-detail': {
+          tokens: 50_000,
+          model: 'claude-sonnet',
+          totalTokens: 1_250_000,
+          tokenBreakdown: { input: 40_000, cacheWrite: 100_000, cacheRead: 1_060_000, output: 50_000 }
+        }
+      }
+    })
+    render(<TopUsageBadge task={task} />)
+    const badge = screen.getByTestId('tab-usage')
+    expect(badge.textContent).toContain('总1.25M')
+    expect(badge.textContent).toContain('读缓存1.06M')
+    expect(badge.title).toContain('读缓存')
+    expect(badge.title).toContain('85%')
+  })
+
+  it('Claude CLI：无分项数据时回退展示累计 Token（M 为单位）', () => {
     const task = makeTask({ id: 't-claude', projectId: 'p1', agentId: 'claude' })
     useAppStore.setState({
       tasks: [task],
@@ -50,10 +80,53 @@ describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
     expect(badge.textContent).toBe('Token 1.25M')
   })
 
-  it('agy CLI：展示当前账号 5 小时与周剩余用量及重置时间，点击强制刷新', async () => {
+  it('summarizeAgyGroup：紧凑摘要、状态分级与禁用兜底', () => {
+    expect(
+      summarizeAgyGroup({
+        name: 'Gemini Models',
+        buckets: [
+          { id: 'g-5h', window: '5h', remainingFraction: 0.93 },
+          { id: 'g-wk', window: 'weekly', remainingFraction: 0.51 }
+        ]
+      })
+    ).toEqual({ tag: 'Gem', vals: '93/51%', barPct: 51, level: 'ok' })
+
+    expect(
+      summarizeAgyGroup({
+        name: 'Claude and GPT models',
+        buckets: [
+          { id: '3p-5h', window: '5h', remainingFraction: 1, disabled: true },
+          { id: '3p-wk', window: 'weekly', remainingFraction: 0 }
+        ]
+      })
+    ).toEqual({ tag: 'C/G', vals: '—/0%', barPct: 0, level: 'empty' })
+
+    expect(
+      summarizeAgyGroup({
+        name: 'Gemini Models',
+        buckets: [
+          { id: 'g-5h', window: '5h', remainingFraction: 0.15 },
+          { id: 'g-wk', window: 'weekly', remainingFraction: 0.8 }
+        ]
+      })
+    ).toEqual({ tag: 'Gem', vals: '15/80%', barPct: 15, level: 'low' })
+
+    expect(
+      summarizeAgyGroup({
+        name: 'Claude and GPT models',
+        buckets: [
+          { id: '3p-5h', window: '5h', remainingFraction: 1, disabled: true },
+          { id: '3p-wk', window: 'weekly', remainingFraction: 1, disabled: true }
+        ]
+      })
+    ).toEqual({ tag: 'C/G', vals: '—/—', barPct: 0, level: 'disabled' })
+  })
+
+  it('agy CLI：同屏展示 Gemini 与 Claude/GPT 双组配额，tooltip 保留重置时间，点击强制刷新', async () => {
     const api = installCwbMock()
     const reset5h = '2026-12-09T06:22:45Z'
     const resetWk = '2026-12-14T00:52:06Z'
+    const reset3pWk = '2026-12-11T09:17:31Z'
     vi.mocked(api.agyUsageGet).mockResolvedValue({
       status: 'ok',
       fetchedAt: 1000,
@@ -63,6 +136,13 @@ describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
           buckets: [
             { id: 'gemini-5h', window: '5h', remainingFraction: 0.996, resetTime: reset5h },
             { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.53, resetTime: resetWk }
+          ]
+        },
+        {
+          name: 'Claude and GPT models',
+          buckets: [
+            { id: '3p-5h', window: '5h', remainingFraction: 1, disabled: true },
+            { id: '3p-weekly', window: 'weekly', remainingFraction: 0, resetTime: reset3pWk }
           ]
         }
       ]
@@ -74,9 +154,14 @@ describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
 
     await waitFor(() => expect(api.agyUsageGet).toHaveBeenCalledWith(undefined, false))
     const badge = screen.getByTestId('tab-usage')
-    await waitFor(() => expect(badge.textContent).toContain('5h 100%'))
-    expect(badge.textContent).toContain('周 53%')
-    expect(badge.textContent).toContain(formatResetTime(resetWk, 'weekly'))
+    await waitFor(() => expect(badge.textContent).toContain('Gem100/53%'))
+    expect(badge.textContent).toContain('C/G—/0%')
+    expect(badge.querySelector('[data-level="ok"]')).not.toBeNull()
+    expect(badge.querySelector('[data-level="empty"]')).not.toBeNull()
+    expect(badge.title).toContain('Gemini Models')
+    expect(badge.title).toContain('Claude and GPT models')
+    expect(badge.title).toContain(formatResetTime(resetWk, 'weekly'))
+    expect(badge.title).toContain(formatResetTime(reset3pWk, 'weekly'))
 
     await act(async () => {
       fireEvent.click(badge)

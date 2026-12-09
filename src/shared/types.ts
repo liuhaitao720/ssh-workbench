@@ -367,6 +367,14 @@ export interface TermLocalExitEvent {
   exitCode: number
 }
 
+/** Claude CLI 累计 token 分项统计（按用途拆分） */
+export interface ClaudeTokenBreakdown {
+  input: number
+  cacheWrite: number
+  cacheRead: number
+  output: number
+}
+
 /** 第 2 步 W4 上下文占用快照（task-usage 通道 DTO；确认单 4.2） */
 export interface TaskUsageSnapshot {
   tokens: number | null
@@ -375,6 +383,8 @@ export interface TaskUsageSnapshot {
   idle?: boolean
   /** 当前任务累计消耗 token 总量（含输入、缓存与输出；Claude CLI 用量显示） */
   totalTokens?: number | null
+  /** 当前任务累计 token 按用途分项（Claude CLI 主要消耗展示） */
+  tokenBreakdown?: ClaudeTokenBreakdown | null
 }
 
 /** agy usage --json 单个配额桶 */
