@@ -5,12 +5,14 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   MODEL_WINDOW_TOKENS,
+  readClaudeTotalTokens,
   readObservedModels,
   readRecentUserTexts,
   readUsageSnapshot,
   readWrittenFiles,
   readWrittenFilesWithTime,
-  sessionFileFor
+  sessionFileFor,
+  sumClaudeUsageLines
 } from './claude-usage'
 
 describe('第 2 步 W4 上下文占用读取（确认单 4.2）', () => {
@@ -171,5 +173,27 @@ describe('会话写入追踪（readWrittenFiles）', () => {
       { path: 'D:\\proj\\src\\a.ts', at: Date.parse('2026-12-08T08:00:00Z') }
     ])
     expect(readRecentUserTexts(f)).toEqual(['实现 agy 省 token 治理'])
+  })
+
+  it('readClaudeTotalTokens / sumClaudeUsageLines：按 message.id 去重累加全部输入/缓存/输出 token', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cwb-total-'))
+    const f = join(dir, 's.jsonl')
+    const lines = [
+      JSON.stringify({
+        message: { id: 'm1', usage: { input_tokens: 100, cache_creation_input_tokens: 200, cache_read_input_tokens: 300, output_tokens: 50 } }
+      }),
+      // 同 message.id 多行只记一次
+      JSON.stringify({
+        message: { id: 'm1', usage: { input_tokens: 100, cache_creation_input_tokens: 200, cache_read_input_tokens: 300, output_tokens: 50 } }
+      }),
+      'bad-json{{',
+      JSON.stringify({
+        message: { id: 'm2', usage: { input_tokens: 400, cache_read_input_tokens: 1000, output_tokens: 150 } }
+      })
+    ]
+    writeFileSync(f, lines.join('\n') + '\n')
+    expect(readClaudeTotalTokens(f)).toBe(650 + 1550)
+    expect(sumClaudeUsageLines(lines)).toBe(650 + 1550)
+    expect(readClaudeTotalTokens(join(tmpdir(), `missing-${Date.now()}.jsonl`))).toBeNull()
   })
 })

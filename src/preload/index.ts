@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer , webUtils } from 'electron'
 import type {
+  AgyUsageResult,
+  CodeBuddyCreditsResult,
   AppChangelogEntry,
   AppSettings,
   AppUpdateInfo,
@@ -487,6 +489,10 @@ const api: CWBApi = {
       agentId,
       taskId
     ) as Promise<TaskUsageSnapshot>,
+  agyUsageGet: (connectionId, forceRefresh) =>
+    ipcRenderer.invoke(IpcChannels.AgyUsageGet, connectionId, forceRefresh) as Promise<AgyUsageResult>,
+  codebuddyCreditsGet: (connectionId, forceRefresh) =>
+    ipcRenderer.invoke(IpcChannels.CodeBuddyCreditsGet, connectionId, forceRefresh) as Promise<CodeBuddyCreditsResult>,
   modelsDetectGet: (taskId) =>
     ipcRenderer.invoke(IpcChannels.ModelsDetectGet, taskId) as Promise<ModelsDetectResult>,
   deliverablesGet: (taskId) =>

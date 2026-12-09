@@ -111,14 +111,17 @@ import { mainLanguage, setMainLanguage } from './language'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
 import { TermLocalManager, type TermLocalSession } from './term-local'
 import {
+  readClaudeTotalTokens,
   readUsageSnapshot,
   readObservedModels,
   readRecentUserTexts,
   readWrittenFiles,
-  readWrittenFilesWithTime
+  readWrittenFilesWithTime,
+  sumClaudeUsageLines
 } from './claude-usage'
 import { getAdapter } from './agents/registry'
-import { resolveAgyConversationId, sessionFileForAgy } from './agents/agy'
+import { fetchAgyUsage, resolveAgyConversationId, sessionFileForAgy } from './agents/agy'
+import { fetchCodeBuddyCredits } from './codebuddy-credits'
 import { codebuddyProjectDirName } from './agents/codebuddy'
 import { effectiveContextWindowOf } from '../shared/context-window'
 import { TokenGovernor, type PersistedState } from './token-governor'
@@ -2755,13 +2758,18 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
           ? (resolveLocalTaskSessionFile(task) ?? agent.sessionFile(cwd, sessionId))
           : agent.sessionFile(cwd, sessionId)
       const snap = readUsageSnapshot(file, (line) => agent.parseUsageLine(line))
+      const totalTokens = agent.id === 'claude' ? readClaudeTotalTokens(file) : undefined
       // T1：采样驱动治理（仅在 frontmost 任务轮询到用量时发生）；v2.6 预置任务级窗口优先，agy 默认 1M
       if (typeof taskId === 'string' && taskId !== '') {
         const win = effectiveContextWindowOf(task ?? { agentId: resolvedAgentId }, ctx.appSettings.get().contextWindowTokens)
         const decision = tokenGovernor.observe(taskId, snap, win)
         if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
       }
-      return { ...snap, idle: taskIdle(taskId) }
+      return {
+        ...snap,
+        idle: taskIdle(taskId),
+        ...(totalTokens !== undefined ? { totalTokens } : {})
+      }
     }
   )
 
@@ -2802,13 +2810,43 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
               const decision = tokenGovernor.observe(taskId, snap, win)
               if (decision.handoff !== undefined) broadcastHandoff(decision.handoff)
             }
-            return { tokens: snap.tokens, model: snap.model, idle: taskIdle(taskId) }
+            const totalTokens = agent.id === 'claude' ? sumClaudeUsageLines(lines) : undefined
+            return {
+              tokens: snap.tokens,
+              model: snap.model,
+              idle: taskIdle(taskId),
+              ...(totalTokens !== undefined ? { totalTokens } : {})
+            }
           }
         }
       } catch {
         /* VM 侧读失败——占用条显示「—」，不阻断 */
       }
       return empty
+    }
+  )
+
+  ipcMain.handle(
+    IpcChannels.AgyUsageGet,
+    async (_e, connectionId?: unknown, forceRefresh?: unknown) => {
+      const cid = typeof connectionId === 'string' && connectionId !== '' ? connectionId : undefined
+      return fetchAgyUsage({
+        connectionId: cid,
+        execRemote: (c, cmd) => ctx.connection.exec(c, cmd),
+        forceRefresh: forceRefresh === true
+      })
+    }
+  )
+
+  ipcMain.handle(
+    IpcChannels.CodeBuddyCreditsGet,
+    async (_e, connectionId?: unknown, forceRefresh?: unknown) => {
+      const cid = typeof connectionId === 'string' && connectionId !== '' ? connectionId : undefined
+      return fetchCodeBuddyCredits({
+        connectionId: cid,
+        execRemote: (c, cmd) => ctx.connection.exec(c, cmd),
+        forceRefresh: forceRefresh === true
+      })
     }
   )
 

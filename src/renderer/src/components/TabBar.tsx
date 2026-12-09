@@ -12,6 +12,7 @@ import { SurfaceBoundary } from './ErrorBoundary'
 import { SidebarMenu } from './SidebarMenu'
 import { Icon } from './icons'
 import { TaskStatusDot } from './TaskStatusDot'
+import { TopUsageBadge } from './TopUsageBadge'
 import { AgentLogo } from './AgentLogo'
 import { connStateText } from './statusVisual'
 import '../styles/tabbar-shell.css'
@@ -446,6 +447,7 @@ function CapsuleZone({ pendingCount, inboxOpen, sshActive, capsuleRef }: Capsule
   }
 
   const scopeText = (state: ConnectionRuntimeState): string => connStateText(tr, state, scope?.kind === 'remote' ? scope.attempt : undefined)
+  const activeTask = activeTaskId !== null ? tasks.find((t) => t.id === activeTaskId) : undefined
 
   return (
     <div className="tab-cap" data-testid="tab-capsules">
@@ -492,6 +494,7 @@ function CapsuleZone({ pendingCount, inboxOpen, sshActive, capsuleRef }: Capsule
         <Icon name="terminal" size={14} />
         {!sshActive && <span className="tab-cap-text">{tr('term.capButton')}</span>}
       </button>
+      {!sshActive && activeTask !== undefined && <TopUsageBadge task={activeTask} />}
       {!sshActive && scope !== null && (
         <span
           className="tab-cap-conn"

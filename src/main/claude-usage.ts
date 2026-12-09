@@ -6,6 +6,7 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { StringDecoder } from 'node:string_decoder'
 import type { AgentUsageSnapshot } from '../shared/types'
 import { usageSampleKey } from '../shared/usage-sample-key'
 
@@ -81,6 +82,85 @@ export function readUsageSnapshot(
     if (snap !== null) return snap
   }
   return { tokens: null, model: null }
+}
+
+function accumulateClaudeUsageLine(line: string, seen: Map<string, number>): void {
+  if (line === '' || !line.includes('"usage"')) return
+  try {
+    const o = JSON.parse(line) as {
+      requestRef?: string
+      uuid?: string
+      message?: {
+        id?: string
+        usage?: {
+          input_tokens?: number
+          cache_creation_input_tokens?: number
+          cache_read_input_tokens?: number
+          output_tokens?: number
+        }
+      }
+    }
+    const u = o.message?.usage
+    if (u === undefined) return
+    const total =
+      (u.input_tokens ?? 0) +
+      (u.cache_creation_input_tokens ?? 0) +
+      (u.cache_read_input_tokens ?? 0) +
+      (u.output_tokens ?? 0)
+    const key = usageSampleKey(line, o.message?.id, o.requestRef, o.uuid)
+    seen.set(key, total)
+  } catch {
+    /* 半行/坏行跳过 */
+  }
+}
+
+/** 汇总多行 Claude jsonl 中的累计 token（按 sampleKey 去重后求和）；无有效 usage 返回 null */
+export function sumClaudeUsageLines(lines: readonly string[]): number | null {
+  const seen = new Map<string, number>()
+  for (const line of lines) {
+    accumulateClaudeUsageLine(line, seen)
+  }
+  if (seen.size === 0) return null
+  let total = 0
+  for (const v of seen.values()) total += v
+  return total
+}
+
+const TOTAL_CHUNK_BYTES = 256 * 1024
+
+/**
+ * 统计 Claude 会话 jsonl 的当前任务累计消耗 token 总量（input + cache_creation + cache_read + output），
+ * 按 message.id/sampleKey 去重，分块流式读取以控制内存。
+ */
+export function readClaudeTotalTokens(file: string): number | null {
+  if (!existsSync(file)) return null
+  const size = statSync(file).size
+  if (size <= 0) return null
+  const seen = new Map<string, number>()
+  const buf = Buffer.allocUnsafe(Math.min(size, TOTAL_CHUNK_BYTES))
+  const decoder = new StringDecoder('utf8')
+  const fd = openSync(file, 'r')
+  let carry = ''
+  let offset = 0
+  try {
+    while (offset < size) {
+      const n = readSync(fd, buf, 0, Math.min(buf.length, size - offset), offset)
+      if (n <= 0) break
+      offset += n
+      const chunk = carry + decoder.write(buf.subarray(0, n))
+      const parts = chunk.split('\n')
+      carry = parts.pop() ?? ''
+      for (const line of parts) accumulateClaudeUsageLine(line, seen)
+    }
+    const tail = carry + decoder.end()
+    if (tail !== '') accumulateClaudeUsageLine(tail, seen)
+  } finally {
+    closeSync(fd)
+  }
+  if (seen.size === 0) return null
+  let total = 0
+  for (const v of seen.values()) total += v
+  return total
 }
 
 /** 4.4 内置模型窗口表：现行全系 200k；自由输入模型同按此回退 */

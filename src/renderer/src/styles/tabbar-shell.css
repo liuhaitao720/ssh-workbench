@@ -213,6 +213,30 @@
   flex: none;
 }
 
+/* 右上角 CLI 用量胶囊：tabular-nums 对齐数字，避免刷新抖动 */
+.tab-cap-usage {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-2);
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tab-cap-btn.tab-cap-usage {
+  border-color: var(--border-2);
+  color: var(--text-2);
+}
+
+.tab-cap-btn.tab-cap-usage[data-loading='true'] {
+  opacity: 0.72;
+}
+
 /* 待处理计数（1.12）：数字单独成段，窄窗口时只留图标 + 数字（3.5） */
 .tab-cap-n {
   min-width: 12px;

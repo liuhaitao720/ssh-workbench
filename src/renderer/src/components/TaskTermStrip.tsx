@@ -155,7 +155,9 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
       void window.cwb
         .remoteTaskUsageGet(taskCid, task.cwd, task.sessionId, task.agentId, task.id)
         .then((snap) => {
-          if (alive) setRemoteUsage(snap)
+          if (!alive) return
+          setRemoteUsage(snap)
+          useAppStore.setState((s) => ({ usageByTask: { ...s.usageByTask, [task.id]: snap } }))
         })
         .catch(() => {
           /* 读失败保留旧值（占用条不闪） */

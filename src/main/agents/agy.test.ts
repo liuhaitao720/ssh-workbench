@@ -8,6 +8,7 @@ import {
   buildAgyEnv,
   isAgyCliToken,
   parseAgyUsageLine,
+  parseAgyUsageOutput,
   resolveAgyConversationId,
   sessionFileForAgy
 } from './agy'
@@ -102,6 +103,37 @@ describe('agy 适配器', () => {
     expect(agyAdapter.parseUsageLine(line)?.tokens).toBe(399290)
     expect(parseAgyUsageLine(JSON.stringify({ type: 'USER_INPUT', content: 'hi' }))).toBeNull()
     expect(parseAgyUsageLine('not-json')).toBeNull()
+  })
+
+  it('parseAgyUsageOutput：解析 agy usage --json 输出（含前置 spinner、need-login、unavailable）', () => {
+    const json = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                { id: 'gemini-5h', window: '5h', remaining_fraction: 0.996, reset_time: '2026-12-09T06:22:45Z' },
+                { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.53, reset_time: '2026-12-14T00:52:06Z' }
+              ]
+            }
+          ]
+        }
+      }
+    })
+    const res = parseAgyUsageOutput(`\r⠋ Fetching usage...\r${json}\n`)
+    expect(res.status).toBe('ok')
+    expect(res.groups).toHaveLength(1)
+    expect(res.groups[0]?.buckets[0]).toEqual({
+      id: 'gemini-5h',
+      window: '5h',
+      remainingFraction: 0.996,
+      resetTime: '2026-12-09T06:22:45Z'
+    })
+    expect(parseAgyUsageOutput('Please sign in first', '', 1).status).toBe('need-login')
+    expect(parseAgyUsageOutput('unknown error', '', 1).status).toBe('unavailable')
   })
 
   it('resolveAgyConversationId：按工作区、时间窗与已认领排除反查 conversationId', () => {

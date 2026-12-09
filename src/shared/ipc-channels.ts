@@ -141,6 +141,10 @@ const HANDLE = {
   TaskUsageGet: 'cwb:task-usage:get',
   /** P2：远程任务上下文占用（VM 侧会话 jsonl 尾读，按 agent 解析） */
   RemoteTaskUsageGet: 'cwb:remote-task-usage:get',
+  /** agy 账号 5 小时 / 周剩余用量与重置时间探测 */
+  AgyUsageGet: 'cwb:agy-usage:get',
+  /** CodeBuddy 当前登录账号积分余额与到期时间（cc-switch 同款只读查询） */
+  CodeBuddyCreditsGet: 'cwb:codebuddy-credits:get',
   /** 第 2 步 W4+：模型下拉探测（provider 预设/探测 ∪ 会话观测 + 档位映射；2026-12-01 指令） */
   ModelsDetectGet: 'cwb:models-detect:get',
   /** 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json） */

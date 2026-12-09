@@ -13,7 +13,10 @@ import type {
   AgentAdapter,
   AgentLoginState,
   AgentSpawnArgsCtx,
-  AgentUsageSnapshot
+  AgentUsageSnapshot,
+  AgyUsageBucket,
+  AgyUsageGroup,
+  AgyUsageResult
 } from '../../shared/types'
 import { usageSampleKey } from '../../shared/usage-sample-key'
 import { IS_WIN, mergeAugmentedPath } from '../platform'
@@ -288,4 +291,137 @@ export const agyAdapter: AgentAdapter = {
     // 登录在 agy 自己的 TUI 完成；不主动探测，保持 unknown
     return 'unknown'
   }
+}
+
+/** 解析 `agy usage --json` 输出（允许前置 spinner/ANSI 杂讯，从首个 `{` 起解析） */
+export function parseAgyUsageOutput(
+  stdout: string,
+  stderr = '',
+  exitCode?: number
+): AgyUsageResult {
+  const now = Date.now()
+  const combined = `${stdout}\n${stderr}`
+  if (combined.toLowerCase().includes('please sign in')) {
+    return { status: 'need-login', groups: [], fetchedAt: now }
+  }
+  const jsonStart = stdout.indexOf('{')
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(stdout.slice(jsonStart)) as {
+        status?: string
+        command?: {
+          name?: string
+          data?: {
+            groups?: Array<{
+              name?: string
+              buckets?: Array<{
+                id?: string
+                window?: string
+                remaining_fraction?: number
+                reset_time?: string
+                disabled?: boolean
+              }>
+            }>
+          }
+        }
+      }
+      const rawGroups = parsed.command?.data?.groups
+      if (parsed.status === 'SUCCESS' && Array.isArray(rawGroups)) {
+        const groups: AgyUsageGroup[] = rawGroups
+          .filter((g): g is NonNullable<typeof g> => typeof g?.name === 'string' && Array.isArray(g?.buckets))
+          .map((g) => ({
+            name: g.name!,
+            buckets: g.buckets!.map((b): AgyUsageBucket => ({
+              id: typeof b.id === 'string' ? b.id : '',
+              window: typeof b.window === 'string' ? b.window : '',
+              remainingFraction:
+                typeof b.remaining_fraction === 'number' && Number.isFinite(b.remaining_fraction)
+                  ? Math.max(0, Math.min(1, b.remaining_fraction))
+                  : 0,
+              ...(typeof b.reset_time === 'string' && b.reset_time !== '' ? { resetTime: b.reset_time } : {}),
+              ...(b.disabled === true ? { disabled: true } : {})
+            }))
+          }))
+        return { status: 'ok', groups, fetchedAt: now }
+      }
+    } catch {
+      /* JSON 解析失败走下方 unavailable */
+    }
+  }
+  return {
+    status: 'unavailable',
+    groups: [],
+    fetchedAt: now,
+    ...(exitCode !== undefined && exitCode !== 0 ? { error: `exit ${exitCode}` } : {})
+  }
+}
+
+const AGY_USAGE_CACHE_TTL_MS = 60_000
+const agyUsageCache = new Map<string, AgyUsageResult>()
+const agyUsageInFlight = new Map<string, Promise<AgyUsageResult>>()
+
+export function resetAgyUsageCache(): void {
+  agyUsageCache.clear()
+  agyUsageInFlight.clear()
+}
+
+export async function fetchAgyUsage(opts?: {
+  connectionId?: string
+  execRemote?: (
+    cid: string,
+    cmd: string
+  ) => Promise<{ stdout: string; stderr: string; exitCode?: number; code?: number }>
+  forceRefresh?: boolean
+}): Promise<AgyUsageResult> {
+  const cid = opts?.connectionId !== undefined && opts.connectionId !== '' ? opts.connectionId : undefined
+  const key = cid ?? '__local__'
+  const now = Date.now()
+  if (opts?.forceRefresh !== true) {
+    const cached = agyUsageCache.get(key)
+    if (cached !== undefined && now - cached.fetchedAt < AGY_USAGE_CACHE_TTL_MS) {
+      return cached
+    }
+  }
+  const existing = agyUsageInFlight.get(key)
+  if (existing !== undefined) return existing
+
+  const task = (async (): Promise<AgyUsageResult> => {
+    try {
+      if (cid !== undefined) {
+        if (opts?.execRemote === undefined) {
+          return { status: 'unavailable', groups: [], fetchedAt: Date.now() }
+        }
+        const bin = process.env.CWB_REMOTE_AGY_BIN ?? 'agy'
+        const remoteCmd = bin.includes('/')
+          ? `${bin} usage --json`
+          : `export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; command -v ${bin} >/dev/null 2>&1 && ${bin} usage --json || bash -ic '${bin} usage --json'`
+        const r = await opts.execRemote(cid, remoteCmd)
+        const res = parseAgyUsageOutput(r.stdout, r.stderr, r.exitCode ?? r.code)
+        if (res.status !== 'unavailable') agyUsageCache.set(key, res)
+        return res
+      }
+      const bin = await resolveAgyCommand()
+      const { stdout, stderr } = await execFileAsync(bin, ['usage', '--json'], {
+        env: buildAgyEnv(),
+        timeout: 15_000
+      })
+      const res = parseAgyUsageOutput(stdout, stderr, 0)
+      if (res.status !== 'unavailable') agyUsageCache.set(key, res)
+      return res
+    } catch (err) {
+      const e = err as { stdout?: string; stderr?: string; code?: number; message?: string }
+      const res = parseAgyUsageOutput(
+        typeof e.stdout === 'string' ? e.stdout : '',
+        typeof e.stderr === 'string' ? e.stderr : (e.message ?? ''),
+        typeof e.code === 'number' ? e.code : 1
+      )
+      if (res.status !== 'unavailable') agyUsageCache.set(key, res)
+      return res
+    } finally {
+      agyUsageInFlight.delete(key)
+    }
+  })()
+
+  agyUsageInFlight.set(key, task)
+  return task
 }

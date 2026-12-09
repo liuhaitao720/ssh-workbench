@@ -373,6 +373,58 @@ export interface TaskUsageSnapshot {
   model: string | null
   /** 任务空闲且输入框为空（R2 收工压缩提示的闸门；旧快照缺省按 false） */
   idle?: boolean
+  /** 当前任务累计消耗 token 总量（含输入、缓存与输出；Claude CLI 用量显示） */
+  totalTokens?: number | null
+}
+
+/** agy usage --json 单个配额桶 */
+export interface AgyUsageBucket {
+  id: string
+  window: '5h' | 'weekly' | string
+  /** 剩余比例 0..1 */
+  remainingFraction: number
+  resetTime?: string
+  disabled?: boolean
+}
+
+/** agy usage --json 模型分组 */
+export interface AgyUsageGroup {
+  name: string
+  buckets: AgyUsageBucket[]
+}
+
+/** agy 账号配额查询结果 */
+export interface AgyUsageResult {
+  status: 'ok' | 'need-login' | 'unavailable'
+  groups: AgyUsageGroup[]
+  fetchedAt: number
+  error?: string
+}
+
+/** CodeBuddy 积分明细包（脱敏摘要，不含令牌） */
+export interface CodeBuddyCreditPackage {
+  name?: string
+  remaining: number
+  total?: number
+  /** 到期时间（epoch ms）；长期有效包无此字段 */
+  expireAt?: number
+}
+
+/**
+ * CodeBuddy 账号积分查询结果（cc-switch 同款方式：读本地登录态查官方账单接口）。
+ * 仅含脱敏摘要，渲染层拿不到凭据。
+ */
+export interface CodeBuddyCreditsResult {
+  status: 'ok' | 'need-login' | 'unavailable'
+  /** 剩余积分合计 */
+  remaining: number | null
+  /** 积分总额（取不到为 null） */
+  total: number | null
+  /** 最近到期时间（epoch ms），长期有效时为 null */
+  expireAt?: number
+  packages: CodeBuddyCreditPackage[]
+  fetchedAt: number
+  error?: string
 }
 
 /** R1：恢复前的冷回放风险 */
@@ -1575,6 +1627,10 @@ export interface CWBApi {
     agentId?: AgentId,
     taskId?: string
   ): Promise<TaskUsageSnapshot>
+  /** agy 账号 5 小时 / 周剩余用量与重置时间 */
+  agyUsageGet(connectionId?: string, forceRefresh?: boolean): Promise<AgyUsageResult>
+  /** 当前 CodeBuddy 登录账号的积分余额与到期时间（脱敏） */
+  codebuddyCreditsGet(connectionId?: string, forceRefresh?: boolean): Promise<CodeBuddyCreditsResult>
   /** 第 2 步 W4+：模型下拉探测结果（2026-12-01 所有者指令） */
   modelsDetectGet(taskId: string): Promise<ModelsDetectResult>
   /** 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json） */
