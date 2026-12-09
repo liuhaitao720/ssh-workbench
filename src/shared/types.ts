@@ -411,6 +411,13 @@ export interface AgyUsageResult {
   error?: string
 }
 
+/**
+ * Claude 订阅/套餐配额查询结果（官方 OAuth usage 或智谱 BigModel 网关配额接口）。
+ * 结构复用 AgyUsageResult——渲染层同款「5h/周」双窗口展示；groups[0] 为唯一套餐组；
+ * plan 为套餐档位（智谱 data.level，如 'pro'；官方探测无此字段）。
+ */
+export type ClaudePlanUsageResult = AgyUsageResult & { plan?: string }
+
 /** CodeBuddy 积分明细包（脱敏摘要，不含令牌） */
 export interface CodeBuddyCreditPackage {
   name?: string
@@ -1639,6 +1646,8 @@ export interface CWBApi {
   ): Promise<TaskUsageSnapshot>
   /** agy 账号 5 小时 / 周剩余用量与重置时间 */
   agyUsageGet(connectionId?: string, forceRefresh?: boolean): Promise<AgyUsageResult>
+  /** Claude 订阅套餐 5h/周剩余用量与重置时间（探测不到时 UI 回退 token 消耗展示） */
+  claudePlanUsageGet(connectionId?: string, forceRefresh?: boolean): Promise<ClaudePlanUsageResult>
   /** 当前 CodeBuddy 登录账号的积分余额与到期时间（脱敏） */
   codebuddyCreditsGet(connectionId?: string, forceRefresh?: boolean): Promise<CodeBuddyCreditsResult>
   /** 第 2 步 W4+：模型下拉探测结果（2026-12-01 所有者指令） */

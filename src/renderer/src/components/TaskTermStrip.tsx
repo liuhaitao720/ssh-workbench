@@ -1,8 +1,8 @@
 /**
  * 第 2 步 W4+ 任务终端上下文条（确认单 3.1 任务面；v2.6 修订，2026-12-08 用户指令）：
- * 左 = 任务 cwd；右 = 「文件」浮层 + 占用条（百分比 + token 文字常驻，80% 变 warn 色
+ * 左 = 任务 cwd；右 = 「文件」浮层 + CLI 用量显示 + 占用条（百分比 + token 文字常驻，80% 变 warn 色
  * 但文字不变义，4.3）。v2.6 移除右上角模型切换（按钮+弹层+当前值）——模型/权限统一
- * 在预置 Agent 档案与新建任务弹窗选择，任务条收敛为「文件 + 用量」两个只读信息面。
+ * 在预置 Agent 档案与新建任务弹窗选择。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -18,6 +18,7 @@ import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
 import { Icon } from './icons'
+import { TaskUsageBadge } from './TaskUsageBadge'
 import { computeTransfersPos, TransfersPopoverContent, XFER_POP_WIDTH } from './TransfersPopover'
 
 /**
@@ -616,6 +617,7 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
           </div>
         )}
       </span>
+      <TaskUsageBadge task={task} />
       {showWrapup && (
         <button
           type="button"

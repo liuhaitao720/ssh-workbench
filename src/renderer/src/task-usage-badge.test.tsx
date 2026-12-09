@@ -2,7 +2,8 @@ import './test-setup'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  TopUsageBadge,
+  TaskUsageBadge,
+  claudePlanLevel,
   creditLines,
   formatCredits,
   formatExpiry,
@@ -11,12 +12,12 @@ import {
   formatTokensInM,
   pickPrimaryClaudeTokenKind,
   summarizeAgyGroup
-} from './components/TopUsageBadge'
+} from './components/TaskUsageBadge'
 import { useLanguageStore } from './i18n'
 import { useAppStore } from './store'
 import { installCwbMock, makeProject, makeTask } from './test-helpers'
 
-describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
+describe('TaskUsageBadge（任务标题栏内嵌 CLI 用量显示）', () => {
   beforeEach(() => {
     useLanguageStore.setState({ language: 'zh' })
     installCwbMock()
@@ -60,8 +61,9 @@ describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
         }
       }
     })
-    render(<TopUsageBadge task={task} />)
-    const badge = screen.getByTestId('tab-usage')
+    render(<TaskUsageBadge task={task} />)
+    const badge = screen.getByTestId('task-usage')
+    expect(badge.classList.contains('ctx-usage-readonly')).toBe(true)
     expect(badge.textContent).toContain('总1.25M')
     expect(badge.textContent).toContain('读缓存1.06M')
     expect(badge.title).toContain('读缓存')
@@ -74,10 +76,64 @@ describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
       tasks: [task],
       usageByTask: { 't-claude': { tokens: 50_000, model: 'claude-sonnet', totalTokens: 1_250_000 } }
     })
-    render(<TopUsageBadge task={task} />)
-    const badge = screen.getByTestId('tab-usage')
+    render(<TaskUsageBadge task={task} />)
+    const badge = screen.getByTestId('task-usage')
     expect(badge.getAttribute('data-agent')).toBe('claude')
     expect(badge.textContent).toBe('Token 1.25M')
+  })
+
+  it('Claude CLI：探测到套餐剩余用量与重置时间时优先展示（替代 token 消耗），点击强制刷新', async () => {
+    const api = installCwbMock()
+    const reset5h = '2026-12-09T06:22:45Z'
+    const resetWk = '2026-12-14T00:52:06Z'
+    vi.mocked(api.claudePlanUsageGet).mockResolvedValue({
+      status: 'ok',
+      fetchedAt: 1000,
+      plan: 'pro',
+      groups: [
+        {
+          name: 'Claude Plan',
+          buckets: [
+            { id: 'claude-5h', window: '5h', remainingFraction: 0.58, resetTime: reset5h },
+            { id: 'claude-weekly', window: 'weekly', remainingFraction: 0.14, resetTime: resetWk }
+          ]
+        }
+      ]
+    })
+    const task = makeTask({ id: 't-claude-plan', projectId: 'p1', agentId: 'claude' })
+    useAppStore.setState({
+      tasks: [task],
+      usageByTask: {
+        't-claude-plan': { tokens: 50_000, model: 'claude-sonnet', totalTokens: 1_250_000 }
+      }
+    })
+    render(<TaskUsageBadge task={task} />)
+
+    await waitFor(() => expect(api.claudePlanUsageGet).toHaveBeenCalledWith(undefined, false))
+    const badge = screen.getByTestId('task-usage')
+    await waitFor(() => expect(badge.textContent).toContain('58%'))
+    expect(badge.classList.contains('ctx-usage-btn')).toBe(true)
+    expect(badge.getAttribute('data-agent')).toBe('claude')
+    expect(badge.getAttribute('data-status')).toBe('ok')
+    expect(badge.textContent).toContain('14%')
+    expect(badge.textContent).not.toContain('Token')
+    expect(badge.textContent).not.toContain('1.25M')
+    expect(badge.querySelector('[data-level="ok"]')).not.toBeNull()
+    expect(badge.querySelector('[data-level="low"]')).not.toBeNull()
+    expect(badge.title).toContain('套餐: pro')
+    expect(badge.title).toContain(formatResetTime(reset5h, '5h'))
+    expect(badge.title).toContain(formatResetTime(resetWk, 'weekly'))
+
+    await act(async () => {
+      fireEvent.click(badge)
+    })
+    expect(api.claudePlanUsageGet).toHaveBeenCalledWith(undefined, true)
+  })
+
+  it('claudePlanLevel：耗尽 / 低余量（≤20%）/ 正常分级', () => {
+    expect(claudePlanLevel(0)).toBe('empty')
+    expect(claudePlanLevel(20)).toBe('low')
+    expect(claudePlanLevel(21)).toBe('ok')
   })
 
   it('summarizeAgyGroup：紧凑摘要、状态分级与禁用兜底', () => {
@@ -150,10 +206,10 @@ describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
 
     const task = makeTask({ id: 't-agy', projectId: 'p1', agentId: 'agy' })
     useAppStore.setState({ tasks: [task] })
-    render(<TopUsageBadge task={task} />)
+    render(<TaskUsageBadge task={task} />)
 
     await waitFor(() => expect(api.agyUsageGet).toHaveBeenCalledWith(undefined, false))
-    const badge = screen.getByTestId('tab-usage')
+    const badge = screen.getByTestId('task-usage')
     await waitFor(() => expect(badge.textContent).toContain('Gem100/53%'))
     expect(badge.textContent).toContain('C/G—/0%')
     expect(badge.querySelector('[data-level="ok"]')).not.toBeNull()
@@ -195,10 +251,10 @@ describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
     })
     const task = makeTask({ id: 't-cb', projectId: 'p1', agentId: 'codebuddy' })
     useAppStore.setState({ tasks: [task] })
-    render(<TopUsageBadge task={task} />)
+    render(<TaskUsageBadge task={task} />)
 
     await waitFor(() => expect(api.codebuddyCreditsGet).toHaveBeenCalledWith(undefined, false))
-    const badge = screen.getByTestId('tab-usage')
+    const badge = screen.getByTestId('task-usage')
     await waitFor(() => expect(badge.textContent).toContain('积分 369.71'))
     expect(badge.textContent).toContain('12-20 到期')
     expect(badge.title).toContain('签到包: 69.71')
@@ -219,8 +275,9 @@ describe('TopUsageBadge（右上角 CLI 用量显示）', () => {
     })
     const task = makeTask({ id: 't-cb2', projectId: 'p1', agentId: 'codebuddy' })
     useAppStore.setState({ tasks: [task] })
-    render(<TopUsageBadge task={task} />)
-    const badge = screen.getByTestId('tab-usage')
+    render(<TaskUsageBadge task={task} />)
+    const badge = screen.getByTestId('task-usage')
     await waitFor(() => expect(badge.textContent).toContain('CodeBuddy 未登录'))
+    expect(badge.getAttribute('data-status')).toBe('need-login')
   })
 })

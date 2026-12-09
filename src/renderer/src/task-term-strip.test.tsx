@@ -48,6 +48,13 @@ describe('第 2 步 W4+ 任务终端上下文条（确认单 4.1–4.4；v2.11 �
     expect(screen.getByTestId('usage-text').textContent).toBe('—')
     expect(screen.queryByTestId('current-model')).toBeNull()
     expect(screen.queryByTestId('model-btn')).toBeNull()
+    // 用量显示从右上角 TabBar 移入任务标题栏，位于「文件」按钮之后、「缓冲区」之前
+    expect(screen.queryByTestId('tab-usage')).toBeNull()
+    const filesBtn = within(bar).getByTestId('files-btn')
+    const taskUsage = within(bar).getByTestId('task-usage')
+    const bufferBar = within(bar).getByTestId('usage-bar')
+    expect(filesBtn.compareDocumentPosition(taskUsage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(taskUsage.compareDocumentPosition(bufferBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     act(() => {
       useAppStore.setState({ usageByTask: { t1: { tokens: 124_000, model: 'claude-sonnet' } } })
     })

@@ -121,6 +121,7 @@ import {
 } from './claude-usage'
 import { getAdapter } from './agents/registry'
 import { fetchAgyUsage, resolveAgyConversationId, sessionFileForAgy } from './agents/agy'
+import { fetchClaudePlanUsage } from './claude-plan-usage'
 import { fetchCodeBuddyCredits } from './codebuddy-credits'
 import { codebuddyProjectDirName } from './agents/codebuddy'
 import { effectiveContextWindowOf } from '../shared/context-window'
@@ -2835,6 +2836,18 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     async (_e, connectionId?: unknown, forceRefresh?: unknown) => {
       const cid = typeof connectionId === 'string' && connectionId !== '' ? connectionId : undefined
       return fetchAgyUsage({
+        connectionId: cid,
+        execRemote: (c, cmd) => ctx.connection.exec(c, cmd),
+        forceRefresh: forceRefresh === true
+      })
+    }
+  )
+
+  ipcMain.handle(
+    IpcChannels.ClaudePlanUsageGet,
+    async (_e, connectionId?: unknown, forceRefresh?: unknown) => {
+      const cid = typeof connectionId === 'string' && connectionId !== '' ? connectionId : undefined
+      return fetchClaudePlanUsage({
         connectionId: cid,
         execRemote: (c, cmd) => ctx.connection.exec(c, cmd),
         forceRefresh: forceRefresh === true

@@ -148,6 +148,7 @@ button {
 .app {
   display: flex;
   height: 100vh;
+  overflow: hidden;
 }
 
 /* ── 侧栏 ─────────────────────────────── */
@@ -487,9 +488,11 @@ button {
 .main-area {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   position: relative; /* v2.3.0 零项目引导卡（.empty-guide，styles/shell.css）的绝对定位锚点 */
+  overflow: hidden;
 }
 
 /* ── 任务（项目树子节点，S6-B 单行化：状态点+名称，cwd 移 tooltip） ── */
@@ -1002,6 +1005,7 @@ button {
 /* ── TabBar ───────────────────────────── */
 
 .tabbar {
+  flex: none;
   display: flex;
   align-items: stretch;
   background: var(--bg-panel);
@@ -1074,11 +1078,15 @@ button {
 
 .terminal-panel {
   flex: 1;
+  min-width: 0;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   position: relative;
   background: var(--bg-input);
-  padding: 4px;
-  /* 抖动防护（v0.1.1）：杜绝宿主层意外滚动条参与布局反馈（xterm 自管 .xterm-viewport 滚动） */
+  padding: 0;
+  /* 抖动防护（v0.1.1）+ 标题栏固定：flex column 让 .ctxbar 固定顶部、内容区 flex:1 精确吃满剩余高度，
+     杜绝 block + height:100% 导致底部溢出 28px 并在聚焦时把 .ctxbar 顶出视口 */
   overflow: hidden;
 }
 
@@ -3174,6 +3182,7 @@ button {
   flex: 1;
   min-height: 0;
   display: flex;
+  overflow: hidden;
 }
 
 .remote-files-host {
@@ -3696,12 +3705,18 @@ button {
 
 /* ── v2.0.2 git diff 审查（主区审查模式）────────────────────────────── */
 
-/* 终端宿主 wrapper（双态保挂载：审查前台时 display:none）。
-   2.0.2 热修：.terminal-panel 是非 flex 的 block 容器（自身 flex:1 拿高度、
-   padding 4px，子层靠 height:100% 链）——wrapper 须 height:100% 透传；
-   此前 flex:1 在非 flex 父级里失效 → 高度 auto → term-host 100% 失参照，
-   xterm fit 反馈后终端只占上半、下半空白 */
-.terminal-hosts { width: 100%; height: 100%; }
+/* 终端宿主 wrapper（双态保挂载：审查/Git/SSH/本机终端前台时 display:none）。
+   .terminal-panel 已是 flex-direction: column 容器：wrapper 用 flex:1 1 0 + min-height:0
+   精确占满扣除 .ctxbar 后的剩余高度，避免底部输入栏溢出被裁切；position:relative 约束 .term-search
+   在终端内容区内定位，不再压住顶部 .ctxbar */
+.terminal-hosts {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  position: relative;
+  padding: 4px;
+  overflow: hidden;
+}
 
 /* 审查虚拟 tab（◆ 图标 + 项目名 + 改动数角标） */
 .review-tab-icon { color: var(--accent); font-size: 11px; }
@@ -3919,13 +3934,14 @@ button {
 .rail-stack .files-rail-toggle:only-child { border-radius: 6px 0 0 6px; }
 
 /* ── v2.1.0 SSH 纯终端（裸 shell + 文件面板上下分栏）────────────────── */
-.ssh-console-host { width: 100%; height: 100%; }
-.ssh-console { display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--bg-app); }
-.ssh-toolbar { display: flex; align-items: center; gap: 10px; padding: 4px 10px; border-bottom: 1px solid var(--border-1); background: var(--bg-panel); }
+.ssh-console-host { flex: 1 1 0; min-height: 0; width: 100%; display: flex; flex-direction: column; overflow: hidden; }
+.ssh-console { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; width: 100%; height: 100%; background: var(--bg-app); overflow: hidden; }
+.ssh-toolbar { flex: none; display: flex; align-items: center; gap: 10px; padding: 4px 10px; border-bottom: 1px solid var(--border-1); background: var(--bg-panel); }
+.ssh-split-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .ssh-toolbar-title { font-weight: 600; font-size: 12px; color: var(--text-max); }
 .ssh-conn-select { max-width: 180px; font-size: 12px; }
 .ssh-toolbar-acts { margin-left: auto; display: flex; gap: 6px; }
-.ssh-term-wrap { position: relative; min-height: 120px; overflow: hidden; }
+.ssh-term-wrap { flex: 0 1 auto; position: relative; min-height: 80px; overflow: hidden; }
 /* v2.1.5 每连接一台：非当前台只隐藏（保留布局尺寸与回滚），切回即原样 */
 .ssh-term-pane { position: absolute; inset: 0; }
 .ssh-term-pane[data-active='false'] { visibility: hidden; }
@@ -3965,7 +3981,7 @@ button {
 .ssh-splitter::after { content: ''; position: absolute; inset: 1px 30%; border-radius: 2px; background: var(--border-2); }
 .ssh-splitter:hover, .ssh-splitter:focus-visible { outline: none; background: var(--bg-sel); }
 .ssh-splitter:focus-visible::after { background: var(--accent); }
-.ssh-files-host { min-height: 160px; display: flex; overflow: hidden; border-top: none; }
+.ssh-files-host { flex: 1 1 0; min-height: 80px; display: flex; overflow: hidden; border-top: none; }
 .ssh-files-host .files-panel { width: 100%; flex: 1; border-left: none; }
 .ssh-files-frozen { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--text-3); font-size: 12px; }
 .ssh-tab-icon { color: var(--ok-dot); font-size: 11px; }
@@ -4218,7 +4234,7 @@ button {
 }
 
 /* ═══ v2.2.5 Git 工作台（IDEA Git 工具窗式三栏；合并审查视图）═══ */
-.git-frame{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:var(--bg-app)}
+.git-frame{flex:1 1 0;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;background:var(--bg-app)}
 .git-head{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border-2);flex-wrap:wrap}
 .git-head b{font-size:13px}
 .git-proj{font-size:11px;color:var(--text-3);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -4318,13 +4334,13 @@ button {
 .git-log-chip-x:hover{color:var(--danger-text)}
 
 /* ── 第 2 步 W1 终端面（确认单 3.1 上下文条 / TermHost / 退出态 / 关闭确认）── */
-.ctxbar{flex:none;display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;background:var(--bg-panel);border-bottom:1px solid var(--border-2);font-size:12px;color:var(--text-2)}
+.ctxbar{flex:none;position:relative;z-index:10;display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;background:var(--bg-panel);border-bottom:1px solid var(--border-2);font-size:12px;color:var(--text-2)}
 .ctxbar .path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2);font-family:var(--mono)}
 .ctx-chip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:6px;border:1px solid var(--ok-border);background:var(--ok-bg);color:var(--ok);font-size:11px;flex:none}
 .ctx-chip.off{border-color:var(--border-3);background:var(--bg-sel);color:var(--text-4)}
 .ctx-btn{height:20px;padding:0 7px;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-sel);color:var(--text-2);font-size:11px;cursor:pointer;flex:none;display:inline-flex;align-items:center;gap:4px}
 .ctx-btn:hover{background:var(--bg-sel-hover);color:var(--text-1)}
-.term-local-host{width:100%;height:100%;display:flex;flex-direction:column;min-height:0}
+.term-local-host{width:100%;height:100%;flex:1 1 0;display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .term-local-wrap{width:100%;height:100%;flex:1 1 0;min-height:0;display:flex;flex-direction:column}
 .term-local-host .term-host{flex:1 1 0;width:100%;height:auto;min-height:0;display:flex;flex-direction:column;position:relative;padding:4px 6px;overflow:hidden}
 .term-host-mount{flex:1 1 0;width:100%;height:100%;min-height:0;overflow:hidden}
@@ -4343,6 +4359,39 @@ button {
 .occ i{display:block;height:100%;background:var(--accent)}
 .occ.hot i{background:var(--dot-busy)}
 .occ-text{flex:none;font:11px var(--mono);color:var(--text-2)}
+
+/* ── 任务标题栏内嵌 CLI 用量显示（位于文件按钮之后、缓冲区之前）── */
+.ctx-usage{flex:none;display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 7px;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-sel);color:var(--text-2);font-size:11px;line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums;box-sizing:border-box}
+.ctx-usage-btn{cursor:pointer}
+.ctx-usage-btn:hover{background:var(--bg-sel-hover);color:var(--text-1)}
+.ctx-usage-btn[data-loading='true']{opacity:.72}
+.ctx-usage-readonly{background:var(--bg-input);border-color:var(--border-2)}
+.ctx-usage[data-status='need-login']{background:var(--warn-bg);border-color:var(--warn-border);color:var(--text-2)}
+.ctx-usage[data-status='need-login']:hover{background:var(--warn-bg);color:var(--text-1)}
+.ctx-usage-warn-icon{color:var(--warn-text);flex:none}
+.ctx-usage-text{display:inline-flex;align-items:center;gap:4px}
+.ctx-usage-segs{display:inline-flex;align-items:center;gap:7px}
+.ctx-usage-seg{display:inline-flex;align-items:center;gap:4px}
+.ctx-usage-seg+.ctx-usage-seg,.ctx-usage-val+.ctx-usage-seg{padding-left:7px;border-left:1px solid var(--border-3)}
+.ctx-usage-tag{color:var(--text-2);font-weight:400}
+.ctx-usage-val{color:var(--text-1);font-family:var(--mono);font-weight:500}
+.ctx-usage-exp{color:var(--text-2)}
+.ctx-usage-seg[data-level='low']{padding:1px 4px;border-radius:4px;background:var(--warn-bg)}
+.ctx-usage-seg[data-level='low'] .ctx-usage-tag,.ctx-usage-seg[data-level='low'] .ctx-usage-val{color:var(--text-2)}
+.ctx-usage-seg[data-level='empty']{padding:1px 4px;border-radius:4px;background:var(--danger-bg)}
+.ctx-usage-seg[data-level='empty'] .ctx-usage-tag,.ctx-usage-seg[data-level='empty'] .ctx-usage-val{color:var(--danger-text)}
+.ctx-usage-seg[data-level='disabled'] .ctx-usage-val{color:var(--text-4)}
+.ctx-usage-bar{display:inline-block;width:22px;height:4px;border-radius:2px;background:var(--bg-input);border:1px solid var(--border-2);overflow:hidden;flex:none}
+.ctx-usage-seg[data-level='empty'] .ctx-usage-bar{background:var(--danger-bg)}
+.ctx-usage-fill{display:block;height:100%;border-radius:1px;background:var(--ok-dot);transition:width .2s ease}
+.ctx-usage-seg[data-level='low'] .ctx-usage-fill{background:var(--dot-busy)}
+.ctx-usage-seg[data-level='empty'] .ctx-usage-fill{background:var(--dot-await)}
+.ctx-usage-seg[data-level='disabled'] .ctx-usage-fill{background:transparent}
+.ctx-usage-claude-primary .ctx-usage-fill{background:var(--accent)}
+.ctx-usage-refresh{display:inline-flex;align-items:center;color:var(--text-3);flex:none}
+.ctx-usage-btn:hover .ctx-usage-refresh{color:var(--text-1)}
+@media (prefers-reduced-motion: no-preference){.ctx-usage-btn[data-loading='true'] .ctx-usage-refresh svg{animation:ctx-usage-spin .9s linear infinite}}
+@keyframes ctx-usage-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 
 /* ── 第 2 步 W4+（2026-12-01）：模型浮层探测下拉区 ── */
 .term-model-detect{display:flex;flex-direction:column;gap:2px;padding:4px 8px 6px}

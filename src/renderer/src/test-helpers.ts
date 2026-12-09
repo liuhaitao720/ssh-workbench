@@ -653,6 +653,7 @@ export function installCwbMock(
     taskUsageGet: vi.fn(async () => ({ tokens: null, model: null })),
     remoteTaskUsageGet: vi.fn(async () => ({ tokens: null, model: null })),
     agyUsageGet: vi.fn(async () => ({ status: 'unavailable' as const, groups: [], fetchedAt: 0 })),
+    claudePlanUsageGet: vi.fn(async () => ({ status: 'unavailable' as const, groups: [], fetchedAt: 0 })),
     codebuddyCreditsGet: vi.fn(async () => ({
       status: 'unavailable' as const,
       remaining: null,

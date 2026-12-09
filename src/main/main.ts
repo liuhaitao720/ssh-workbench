@@ -1510,6 +1510,8 @@ function createWindow(): BrowserWindow {
     autoHideMenuBar: true,
     width: 1200,
     height: 800,
+    minWidth: 720,
+    minHeight: 420,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

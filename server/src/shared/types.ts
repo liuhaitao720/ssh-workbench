@@ -3,6 +3,7 @@
  * 唯一事实源：doc/design/spec-v1.md §5（v1.3）。契约变更须走主控编译红流程，子任务不得静默修改。
  */
 import type { AnswerPendingView } from './remote-protocol'
+import type { AnswerKind } from './answer-decision'
 
 /** 项目记录【S2 project-store 写 / S3 侧栏读】 */
 export interface ProjectRecord {
@@ -26,8 +27,12 @@ export interface ProjectRecord {
 
 /** 任务记录【S2 task-store 写 / S3 任务列表读】 */
 export interface TaskRecord {
-  /** uuid；同一值同时作为 claude --session-id（spawn 契约，id===sessionId） */
+  /** uuid；同一值同时作为 agent CLI --session-id（spawn 契约，id===sessionId） */
   id: string
+  /** agent CLI 标识（P1）；缺省=claude——旧任务零迁移 */
+  agentId?: AgentId
+  /** T1：续接任务指向被交接的原任务 id */
+  handoffFrom?: string
   projectId: string
   /** 显示名——renameTask 仅改元数据；会话内 claude 显示名下次 spawn（含 resume -n）生效 */
   name: string
@@ -58,6 +63,24 @@ export interface TaskRecord {
    * 档位映射（provider.slotModels）照常生效；undefined=旧语义（model → defaultModel 链）。
    */
   modelMode?: 'auto'
+  /**
+   * 任务来源预置 Agent（v2.6 设计_预置 Agent 改版；PresetAgentConfig.id）。
+   * 仅元数据——resume 重新解析（预置已删时回退 providerId/agentId 旧链）。
+   */
+  presetId?: string
+  /**
+   * 任务权限模式（v2.6 预置 Agent 改版；缺省=undefined 走 skipPermissions 旧语义）。
+   * 'bypass' 等价旧 skipPermissions:true；'auto'/'plan' 仅 claude（--permission-mode）。
+   */
+  permissionMode?: PermissionMode
+  /** 任务生效上下文窗口（v2.6 预置带出；缺省=全局 uiSettings.contextWindowTokens） */
+  contextWindowTokens?: number
+  /**
+   * 外部 CLI 会话 ID（如 agy 由 CLI 自行生成的 conversationId，不同于 --project <taskId>）：
+   * 用于定位 ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl
+   * 以支撑用量观测、Token 治理、R1 冷回放防护与 handoff.md 交接。
+   */
+  externalSessionId?: string
   /**
    * 任务状态（v0.3.2 三态跟踪）：
    * - running：PTY 运行中（UI 绿点+脉冲动画+运行时长）
@@ -150,11 +173,28 @@ export interface NotifyConfig {
 }
 
 /**
- * v2.2.0 推送事件开关（notify.json 的 `events` 段；缺省全开——1.13=A）。
+ * v2.2.0 推送事件开关（notify.json 的 `events` 段）。
  * awaiting=等待答复（权限确认/选择）；stop=每轮结束；stopFailure=异常结束；
  * exit=进程退出/显式停止。
+ * 缺省：v2.3.0 起为 等待答复开、进程退出开、每轮完成关、异常结束关（确认单 v1.4 §11
+ * 「实现期裁决登记」；v2.2.0 的「全开」自此作废）。单一事实源在 `src/main/notify.ts`
+ * 的 `DEFAULT_EVENT_FLAGS`；cwb-server 另有一份独立缺省，远程任务随 server 发版生效。
  */
 export interface NotifyEventFlags {
+  awaiting: boolean
+  stop: boolean
+  stopFailure: boolean
+  exit: boolean
+}
+
+/**
+ * v2.3.0 桌面提醒开关（本机 settings.json 的 `desktopNotify` 段；确认单 1.17 / 1.19）。
+ * 与上面的 `NotifyEventFlags`（webhook 推送）相互独立：推送「不在场才发」，桌面提醒
+ * 「在场看别处也发」。缺省值：待答复开、异常结束开、本轮完成关、进程自行退出关
+ * （单一事实源：`defaultDesktopNotifyFlags()`，src/shared/desktop-notify.ts）——
+ * 与推送缺省只差 异常结束 与 进程退出 两项。
+ */
+export interface DesktopNotifyFlags {
   awaiting: boolean
   stop: boolean
   stopFailure: boolean
@@ -293,12 +333,268 @@ export interface DiffListResult {
 /** v2.1.0 SSH 纯终端输出流事件（ssh2 shell → xterm） */
 export interface SshDataEvent {
   connectionId: string
+  /** W6（2026-12-01）实例 id：首实例=cid（缺省同 connectionId，旧消费方兼容），多实例 cid#n */
+  sid?: string
   data: string
 }
 
 /** v2.1.0 SSH 纯终端会话结束事件（远端退出/断连/本地关闭） */
 export interface SshClosedEvent {
   connectionId: string
+  /** W6 实例 id（缺省=connectionId，兼容） */
+  sid?: string
+}
+
+/** 第 2 步 W1 本机终端会话（term-local.* 通道组 DTO；确认单 2.1/2.2/2.6） */
+export interface TermLocalSession {
+  id: string
+  pid: number
+  shell: string
+  cwd: string
+  alive: boolean
+  exitCode: number | null
+}
+
+/** 第 2 步 W1 本机终端输出事件（main→renderer） */
+export interface TermLocalDataEvent {
+  id: string
+  data: string
+}
+
+/** 第 2 步 W1 本机终端退出事件（main→renderer） */
+export interface TermLocalExitEvent {
+  id: string
+  exitCode: number
+}
+
+/** Claude CLI 累计 token 分项统计（按用途拆分） */
+export interface ClaudeTokenBreakdown {
+  input: number
+  cacheWrite: number
+  cacheRead: number
+  output: number
+}
+
+/** 第 2 步 W4 上下文占用快照（task-usage 通道 DTO；确认单 4.2） */
+export interface TaskUsageSnapshot {
+  tokens: number | null
+  model: string | null
+  /** 任务空闲且输入框为空（R2 收工压缩提示的闸门；旧快照缺省按 false） */
+  idle?: boolean
+  /** 当前任务累计消耗 token 总量（含输入、缓存与输出；Claude CLI 用量显示） */
+  totalTokens?: number | null
+  /** 当前任务累计 token 按用途分项（Claude CLI 主要消耗展示） */
+  tokenBreakdown?: ClaudeTokenBreakdown | null
+}
+
+/** agy usage --json 单个配额桶 */
+export interface AgyUsageBucket {
+  id: string
+  window: '5h' | 'weekly' | string
+  /** 剩余比例 0..1 */
+  remainingFraction: number
+  resetTime?: string
+  disabled?: boolean
+}
+
+/** agy usage --json 模型分组 */
+export interface AgyUsageGroup {
+  name: string
+  buckets: AgyUsageBucket[]
+}
+
+/** agy 账号配额查询结果 */
+export interface AgyUsageResult {
+  status: 'ok' | 'need-login' | 'unavailable'
+  groups: AgyUsageGroup[]
+  fetchedAt: number
+  error?: string
+}
+
+/**
+ * Claude 订阅/套餐配额查询结果（官方 OAuth usage 或智谱 BigModel 网关配额接口）。
+ * 结构复用 AgyUsageResult——渲染层同款「5h/周」双窗口展示；groups[0] 为唯一套餐组；
+ * plan 为套餐档位（智谱 data.level，如 'pro'；官方探测无此字段）。
+ */
+export type ClaudePlanUsageResult = AgyUsageResult & { plan?: string }
+
+/** CodeBuddy 积分明细包（脱敏摘要，不含令牌） */
+export interface CodeBuddyCreditPackage {
+  name?: string
+  remaining: number
+  total?: number
+  /** 到期时间（epoch ms）；长期有效包无此字段 */
+  expireAt?: number
+}
+
+/**
+ * CodeBuddy 账号积分查询结果（cc-switch 同款方式：读本地登录态查官方账单接口）。
+ * 仅含脱敏摘要，渲染层拿不到凭据。
+ */
+export interface CodeBuddyCreditsResult {
+  status: 'ok' | 'need-login' | 'unavailable'
+  /** 剩余积分合计 */
+  remaining: number | null
+  /** 积分总额（取不到为 null） */
+  total: number | null
+  /** 最近到期时间（epoch ms），长期有效时为 null */
+  expireAt?: number
+  packages: CodeBuddyCreditPackage[]
+  fetchedAt: number
+  error?: string
+}
+
+/** R1：恢复前的冷回放风险 */
+export interface ResumeRiskResult {
+  stale: boolean
+  tokens: number | null
+  idleMs: number
+}
+
+/* ── Agent CLI 抽象层（P0；设计_设计_CodeBuddyCLI与Token治理方案.md §3）─────────
+ * 这一层只承载结构与跨 agent 语义，不含 fs/node 依赖；claude 适配器的返回值
+ * 与改造前逐字节一致，现有 TaskUsageSnapshot / renderer DTO 不动。
+ */
+export type AgentId = string
+
+/** 支持 Skills 扫描/导入/矩阵同步的 CLI 引擎集合 */
+export type SkillAgentId = 'claude' | 'codebuddy' | 'agy'
+
+/** 用量解析 DTO：tokens/model 与 TaskUsageSnapshot 同源；扩展字段供 TokenGovernor（T1）使用 */
+export interface AgentUsageSnapshot {
+  tokens: number | null
+  model: string | null
+  /** 模型上下文窗口；未知 null */
+  window?: number | null
+  /** 本轮输入 token（不含缓存） */
+  requestTokens?: number | null
+  outputTokens?: number | null
+  cacheReadTokens?: number | null
+  cacheWriteTokens?: number | null
+  /** 请求级采样键（msgId 语义；同键在 2s 轮询中只观察一次） */
+  sampleKey?: string
+  /** 最近一次压缩时刻（epoch ms） */
+  compactedAt?: number | null
+}
+
+/** spawn 参数装配上下文（新会话/恢复会话共用） */
+export interface AgentSpawnArgsCtx {
+  sessionId: string
+  name: string
+  /** true=恢复会话（buildResumeArgs），false/undefined=新会话（buildNewSessionArgs） */
+  resume?: boolean
+  skipPermissions?: boolean
+  /** v2.6 权限模式（bypass 等价 skipPermissions；auto/plan 仅 claude --permission-mode） */
+  permissionMode?: PermissionMode
+  settingsPath?: string
+  /** 会话固定模型（codebuddy 用 --model；claude 走 providerEnv 注入，P0 忽略此字段） */
+  model?: string
+}
+
+/** 模型目录项（列表/倍率展示；倍率文本由 CLI 面板给出，不自行换算） */
+export interface AgentModelInfo {
+  id: string
+  name?: string
+  window?: number
+  rateLabel?: string
+  source?: 'builtin' | 'custom' | 'observed' | 'config'
+}
+
+/** 登录态：unknown=不可判定，不误判为未登录 */
+export type AgentLoginState = 'logged-in' | 'need-login' | 'quota-exhausted' | 'unknown'
+
+/**
+ * Agent CLI 适配器：每个 agent 一个实现，注册表按 id 取用。
+ * 进程/env/会话/用量/模型切换/hooks/登录/自检/白名单全部走此接口——
+ * 新增第三个 agent 只需新增适配器 + 注册，不改业务流程。
+ */
+export interface AgentAdapter {
+  id: AgentId
+  displayName: string
+  /** 解析可执行命令（失败回退裸名，与实际 spawn 行为一致） */
+  resolveBin(): Promise<string>
+  /** 装配 spawn 参数（新会话/恢复会话） */
+  buildArgs(ctx: AgentSpawnArgsCtx): string[]
+  /** 装配子进程环境（providerEnv 注入/清洗） */
+  buildEnv(providerEnv?: Record<string, string>): Record<string, string>
+  /** provider 注入前须剥离的继承变量 */
+  envDenylist(): readonly string[]
+  /** 会话 id 参数名（codebuddy=--session-id） */
+  sessionIdFlag(): string
+  /** 远程 VM 上的可执行名（裸名交 VM PATH 解析，与 claude 同构） */
+  remoteBin(): string
+  /** 会话 jsonl 路径 */
+  sessionFile(cwd: string, sessionId: string): string
+  /** 单行 jsonl → 用量快照；无有效 usage 返回 null */
+  parseUsageLine(line: string): AgentUsageSnapshot | null
+  /** 模型切换注入指令（含结尾 \r） */
+  modelSwitchCommand(model: string): string
+  /** CLI 是否自带自动压缩（T1 压缩治理据此避免双重触发） */
+  autoCompact(): boolean
+  /** 带指令的压缩注入指令（含结尾 \r） */
+  compactCommand(instruction: string): string
+  /** 远程自检项 id */
+  selfCheckId(): string
+  /** CLI 受控命令白名单校验（首 token） */
+  validateCliCommand(tokens: readonly string[]): boolean
+  /** 以下能力在 P1/P2 接入，P0 可缺省 */
+  detectLogin?(): Promise<AgentLoginState>
+  buildHooksConfig?(bridgeUrl: string): unknown
+  listModels?(): Promise<AgentModelInfo[]>
+}
+
+/** 第 2 步 W4+（2026-12-01 所有者指令：下拉列探测到的全部模型） */
+export interface ModelsDetectResult {
+  /** provider 预设/探测 ∪ 会话历史观测（去重保序：provider 在前） */
+  models: string[]
+  /** 档位 → 具体模型（provider slotModels；键可缺） */
+  slots: Partial<Record<'sonnet' | 'opus' | 'fable' | 'haiku', string>>
+  /** 2026-12-01 验收：是否解析到 provider（owner 反馈「四档显示 CLI 默认名而非 provider 配置」） */
+  hasProvider?: boolean
+  /** 生效 provider 显示名（浮层标题用） */
+  providerName?: string
+  /** 配置取自任务同侧的远程 VM（2026-12-01 澄清） */
+  remote?: boolean
+}
+
+/** 2026-12-01 所有者指令：交付清单条目（`.cwb/deliverables.json` 解析结果） */
+export interface DeliverableItem {
+  /** 绝对路径（相对条目已按任务 cwd 解析） */
+  path: string
+  label?: string
+  /** 2026-12-01 所有者指令：文件生成时间（浮窗按此倒序）；读取失败=未知 */
+  mtimeMs?: number
+  /** 2026-12-03：由工作台自动扫描写入清单（重建时剔除旧自动项，人工条目的 label 保留） */
+  auto?: boolean
+}
+
+export interface DeliverablesResult {
+  files: DeliverableItem[]
+  /** 任务在远程 VM（清单经 SFTP 读取） */
+  remote?: boolean
+  /**
+   * 2026-12-01 所有者反馈补充：本次会话写入的文件（jsonl tool_use Write/Edit/MultiEdit/
+   * NotebookEdit 的 file_path，最新在前、去重、≤30）。清单是人工约定，代理未维护清单时
+   * 其输出的文件也能在此找到（本机 fs / 远程 VM jsonl）。
+   */
+  sessionWrites?: string[]
+  /**
+   * 2026-12-03：路径 → 最近修改时间（会话写入日志优先，文件系统 mtime 兜底）。
+   * 浮窗「清空记录」只记时间点，用本字段判断文件是否在清空之后被重新写出。
+   */
+  modifiedAt?: Record<string, number>
+}
+
+/** T1 上下文交接建议（main→renderer；TokenGovernor 判定压缩后仍高时推送） */
+export interface HandoffSuggestEvent {
+  taskId: string
+  /** 压缩后 token 数 */
+  tokens: number
+  /** 常规请求平均 token 基线 */
+  baseline: number
+  /** 压缩后 / 基线倍率 */
+  ratio: number
+  reason: 'still-high' | 'frequent-compaction'
 }
 
 /** 任务结束审查提示事件（main→renderer；每项目 10 分钟节流一次） */
@@ -529,6 +825,13 @@ export interface AppSettings {
    * 供 main 侧的托盘菜单与退出确认框取文案。缺省='zh'。
    */
   language?: 'zh' | 'en'
+  /**
+   * 界面主题三态（v2.6.1）：renderer 是权威（localStorage 'cwb-theme'），切换时同步到此。
+   * main 侧据此设 nativeTheme.themeSource——原生标题栏（DWM 绘制）与输入法候选框按
+   * Chromium 上报的深色模式上色，仅换 renderer CSS 系统感知不到。缺省不落键
+   * （消费点回 'dark'，与 renderer loadTheme 缺省一致）。
+   */
+  uiTheme?: 'dark' | 'light' | 'system'
   /* ── v2.0 远程文件管理（下载落位；确认单：目录/方式/按连接分档）────── */
   /** 下载根目录（空串=默认「系统下载目录/SSH Workbench」） */
   downloadDir?: string
@@ -538,6 +841,8 @@ export interface AppSettings {
   downloadPerConnection?: boolean
   /** v2.0 文件面板 per-connection 目录记忆（cid → 远端路径） */
   filesPanelPath?: Record<string, string>
+  /** 第 2 步 W3（确认单 6.2）：SSH 侧栏分组（目录）节折叠态（组名 → 合拢） */
+  sshGroupCollapsed?: Record<string, boolean>
   /** v2.1.0 SSH 纯终端分栏比例（connectionId → 上半占比 0.2–0.75） */
   sshSplit?: Record<string, number>
   /** v2.0.1 侧栏作用域：'all' | 'local' | 连接 id（连接删除后消费点归一回 all） */
@@ -559,8 +864,62 @@ export interface AppSettings {
   sidebarWidth?: number
   /** 整栏折叠态持久化（3.10=A：推翻 A17「折叠态刷新重置」） */
   sidebarCollapsedPersist?: boolean
+  /** P3：新建任务默认 agent CLI（缺省 claude；旧数据零迁移） */
+  defaultAgentId?: AgentId
+  /**
+   * v2.4.0 上下文窗口大小（token）：占用条百分比与 Token 治理压缩/交接阈值共用。
+   * 缺省不落键=200k；写入经 normalizeContextWindowTokens 白名单校验（10k–2M）。
+   */
+  contextWindowTokens?: number
+  /**
+   * 仅压缩不交接（缺省 false）：开启后不再提示「切换并交接」，
+   * 避免长任务进行中用摘要替代仍在生长的现场而丢信息；自动压缩照常。
+   */
+  compactOnly?: boolean
   /** 服务器节点折叠态（3.8=A：连接档案 id → 折叠/展开） */
   serverNodesCollapsed?: Record<string, boolean>
+  /**
+   * v2.3.0 桌面提醒开关（确认单 1.19=A：独立一组，存本机 settings.json）。
+   * 可选字段：缺省不落键——消费点用 `defaultDesktopNotifyFlags()` 兜底。
+   */
+  desktopNotify?: DesktopNotifyFlags
+}
+
+/**
+ * v2.3.0 注意力事件种类（确认单 1.2）。前三种复用手机答复的 `AnswerKind`（同源 hook）；
+ * form=其它表单类待答复；stop / stopFailure 以 Stop / StopFailure hook 为源；
+ * exit 仅在进程自行退出（`status === 'exited'`）时发。
+ */
+export type AttentionKind = AnswerKind | 'form' | 'stop' | 'stopFailure' | 'exit'
+
+/**
+ * v2.3.0 hook 级注意力事件（随活动态一并下发，取代「每 5 分钟才提醒一次」的粗粒度）。
+ * - at / firstAt：epoch 毫秒；firstAt = 本段 awaiting 最早时刻（「已等」文案）
+ * - seq：本段 awaiting 内第几次待答复 hook（限频依据）
+ * - questions：本载荷的问题数（载荷不可解析或远程回放空体时取 1）
+ * - episodeQuestions：本段 awaiting 累计问题数（「N 个问题」文案）
+ * - 离开 awaiting 时 firstAt / seq / episodeQuestions 归零
+ * 不含问题原文、命令、回复摘要（1.35）。
+ */
+export interface TaskAttentionEvent {
+  taskId: string
+  kind: AttentionKind
+  at: number
+  firstAt: number
+  seq: number
+  questions: number
+  episodeQuestions: number
+}
+
+/** v2.3.0 系统通知被点击（main → renderer；taskId=null 落收件箱） */
+export interface NotifyOpenEvent {
+  taskId: string | null
+}
+
+/** v2.3.0 系统通知发送失败（main → renderer）；reason 为元数据码，不含内容 */
+export interface NotifyFailedEvent {
+  taskId: string | null
+  reason: string
 }
 
 /** 任务活动状态事件（v3.2：'busy'=执行中黄转圈 | 'awaiting'=待答复红 | 'idle'=就绪绿） */
@@ -576,8 +935,18 @@ export type Unsubscribe = () => void
 export interface CreateTaskOptions {
   /** 'worktree' 仅对 git 项目合法（非 git 项目的 worktree 请求 main 侧报错）；'shared' 共享项目根 */
   isolation: 'worktree' | 'shared'
+  /** agent CLI（P1）：缺省 claude；codebuddy 目前仅本地项目可用 */
+  agentId?: AgentId
   /** 传 true 时 spawn 附加 --dangerously-skip-permissions（缺省=关闭，安全默认） */
   skipPermissions?: boolean
+  /**
+   * v2.6 预置 Agent：按预置档案创建（预置带出 agentId/权限模式/模型/网关/上下文窗口）。
+   * main 侧解析：agentId=preset.cli；claude+自定义网关→providerId=预置 id（投影链）；
+   * 预置已删/不可用时回退 opts.agentId（缺省 claude），不阻断创建。
+   */
+  presetId?: string
+  /** v2.6 权限模式（预置带出、任务内可改；映射见 pty-manager buildNewSessionArgs） */
+  permissionMode?: PermissionMode
   /** v1.4 任务指定 provider（ProviderConfig.id；缺省=默认 provider） */
   providerId?: string
   /** v1.4 任务指定模型（缺省=provider.defaultModel） */
@@ -642,9 +1011,175 @@ export interface ProviderRegistryState {
   defaultProviderId?: string
 }
 
+// ── v2.6 预置 Agent（设计 design/multi-agent-orchestration-v1.html v4 确认版）──────
+
+/** 权限模式（预置带出 + 新建任务可临时改）：bypass 等价旧 skipPermissions；auto/plan 仅 claude */
+export type PermissionMode = 'default' | 'auto' | 'plan' | 'bypass'
+
+/**
+ * 预置 Agent 档案：把「底层 CLI + 权限模式 + 模型 + 网关 + 上下文窗口」打包为一个
+ * 可直接选用的档案（设置中心「预置 Agent」维护，新建任务弹窗卡片直选）。
+ *
+ * 存储口径：本机 userData/presets.json；远程连接存 VM `~/.cwb/presets.json`
+ * （与 providers 同款 SSH read-modify-write）。claude+自定义网关的预置在保存时
+ * **投影**到 providers.json（同 id 镜像）——spawn 注入/1M 后缀/档位映射/代理/探测
+ * 全链路复用 provider 既有通道，预置层只做编排（不另起解析链）。
+ */
+export interface PresetAgentConfig {
+  /** uuid（保存时 id 空串=新增，照 ProviderConfig 先例） */
+  id: string
+  /** 显示名（预置列表/新建任务卡片） */
+  name: string
+  /** 底层 CLI 引擎 */
+  cli: AgentId
+  /** 默认权限模式（claude 四档；codebuddy/agy 仅 default/bypass——UI 侧按 CLI 过滤） */
+  permissionMode: PermissionMode
+  /** 上下文窗口 token 数（10K~2M；TokenGovernor 任务级窗口来源） */
+  contextWindowTokens: number
+  /** 设为新建任务默认预置（全库最多一个为 true；保存时互斥归一） */
+  isDefault?: boolean
+  /** claude 专属：cc-switch=自动读 ~/.claude/settings.json 不注入；custom=自带网关（投影 provider） */
+  providerSource?: 'cc-switch' | 'custom'
+  /**
+   * 自定义网关连接字段（claude+custom 时有效；=ProviderConfig 去 name/models 的连接面）。
+   * baseUrl 为空视作未配置（任务创建回退不注入）。
+   */
+  gateway?: {
+    format: 'anthropic' | 'openai'
+    apiKeyType?: 'auth_token' | 'api_key'
+    baseUrl: string
+    apiKey: string
+    proxyUrl?: string
+    slotModels?: ProviderConfig['slotModels']
+  }
+  /** 默认模型（新建任务弹窗预选；空=跟随 cc-switch / CLI 默认） */
+  defaultModel?: string
+  /** 已知模型全量列表（编辑表格逐行显示；行内「启用」勾选由 disabledModels 反向表达） */
+  models: string[]
+  /** 停用的模型（不在 models 内的行不存在；停用行仅表格可见，不出现在新建任务下拉） */
+  disabledModels?: string[]
+  /** 声明支持 1M 长上下文的模型（注入 [1m] 后缀；与 ProviderConfig.models1M 同语义） */
+  models1M?: string[]
+}
+
+/** presets 持久化整体状态【presets.json / ~/.cwb/presets.json 的文件形状】 */
+export interface PresetRegistryState {
+  presets: PresetAgentConfig[]
+}
+
+/**
+ * Claude CLI「使用 cc-switch 配置」模式的只读视图（design v4：cc-switch 模式
+ * 零冗余录入，仅展示 ~/.claude/settings.json 当前生效状态）。authStatus 只报
+ * 配置与否，不回传密钥明文（凭据红线）。
+ */
+export interface ClaudeCcSwitchView {
+  ok: boolean
+  /** ~/.claude/settings.json 不存在/损坏 → ok:false */
+  error?: string
+  baseUrl?: string
+  /** authStatus：env 里配了 ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY（只报形态，不回明文） */
+  authType?: 'auth_token' | 'api_key'
+  model?: string
+  slots?: { opus?: string; sonnet?: string; haiku?: string; fable?: string }
+}
+
 export interface RemoveTaskOptions {
   /** true 时连带清理 .cwb-worktrees/<taskId>（git worktree remove） */
   deleteWorktree: boolean
+}
+
+export interface GitBranchInfo {
+  name: string
+  /** refs/remotes/ 下的分支 */
+  isRemote: boolean
+  upstream?: string
+  ahead?: number
+  behind?: number
+  short: string
+}
+
+export interface GitCommitInfo {
+  /** git --graph 的 ASCII 前缀（渲染层逐字符画：* 点 / | 竖线 / \ / 斜线） */
+  graph: string
+  hash: string
+  short: string
+  author: string
+  /** ISO（--date=iso8601-strict） */
+  date: string
+  subject: string
+  /** %D 装饰（HEAD, origin/main, tag: v1…）原样 */
+  refs?: string
+}
+
+export type GitFileStatus = 'A' | 'M' | 'D' | 'R' | 'T' | 'C'
+
+export interface GitCommitFileInfo {
+  path: string
+  /** R=改名时的原路径 */
+  oldPath?: string
+  status: GitFileStatus
+  add?: number
+  del?: number
+}
+
+export interface GitStashInfo {
+  index: number
+  short: string
+  message: string
+}
+
+export interface GitRemoteInfo {
+  name: string
+  fetchUrl: string
+  pushUrl?: string
+}
+
+export interface GitRepoEntry {
+  /** 展示名（根仓库=项目名；子仓库=相对项目目录路径，如 backend/api） */
+  name: string
+  /** 相对项目目录路径（根仓库='.'） */
+  relPath: string
+  /** 仓库绝对路径（本地或远端） */
+  dir: string
+}
+
+export interface GitRepoStatus {
+  current: string
+  detached?: string
+  branches: GitBranchInfo[]
+  remotes: GitRemoteInfo[]
+  stashes: GitStashInfo[]
+  /** 工作区变更文件数（porcelain 行数） */
+  wcCount: number
+}
+
+
+export type GitMergeMode = 'default' | 'ff-only' | 'no-ff'
+export type GitPullMode = 'default' | 'rebase' | 'ff-only'
+
+/** Git 动作统一载荷（gitAction IPC；危险模式（-D/-f/push/drop/remove）确认窗在 renderer） */
+export type GitActionPayload =
+  | { op: 'switch'; branch: string }
+  | { op: 'switchTrack'; local: string; remoteRef: string }
+  | { op: 'createBranch'; name: string; base?: string }
+  | { op: 'merge'; branch: string; mode: GitMergeMode }
+  | { op: 'pull'; mode: GitPullMode }
+  | { op: 'push'; force?: boolean; remote?: string; branch?: string; setUpstream?: boolean }
+  | { op: 'deleteBranch'; branch: string; force?: boolean }
+  | { op: 'cherryPick'; hash: string }
+  | { op: 'stashPush'; message?: string }
+  | { op: 'stashPop'; index: number; apply?: boolean }
+  | { op: 'stashDrop'; index: number }
+  | { op: 'remoteAdd'; name: string; url: string }
+  | { op: 'remoteSetUrl'; name: string; url: string }
+  | { op: 'remoteRemove'; name: string }
+
+export interface StopTaskOptions {
+  /**
+   * true=静默停止（关任务窗口引发）：跳过「已停止」终态推送（本地与 server 两侧）。
+   * 完成推送（Stop/StopFailure hook）不受影响。用户 2026-11-17 指令。
+   */
+  quiet?: boolean
 }
 
 /**
@@ -675,9 +1210,10 @@ export interface CWBApi {
    */
   createTask(projectId: string, name: string, opts: CreateTaskOptions): Promise<TaskRecord>
   /** 恢复任务：spawn claude --resume <sessionId> -n <当前name>（cwd 不变）；仅 stopped 状态可恢复 */
-  resumeTask(taskId: string): Promise<TaskRecord>
-  /** 停止任务：kill PTY → status='stopped' + onTaskUpdate 推送 */
-  stopTask(taskId: string): Promise<void>
+  /** cold=true：用户确认仍要恢复陈旧会话——登记首采样排除 + 60s 压缩宽限（R1） */
+  resumeTask(taskId: string, cold?: boolean): Promise<TaskRecord>
+  /** 停止任务：kill PTY → status='stopped' + onTaskUpdate 推送；quiet=关窗口停止不推送 */
+  stopTask(taskId: string, opts?: StopTaskOptions): Promise<void>
   /** 删除任务（opts.deleteWorktree=true 时连带清理 worktree） */
   removeTask(taskId: string, opts: RemoveTaskOptions): Promise<void>
   /** 重命名任务（仅元数据 name） */
@@ -693,6 +1229,12 @@ export interface CWBApi {
   ptyWrite(taskId: string, data: string): void
   /** 终端尺寸变化联动 */
   ptyResize(taskId: string, cols: number, rows: number): void
+  /**
+   * v2.3.0 上报前台任务（桌面提醒的抑制依据，确认单 1.21）：有焦点且该任务在前台可见
+   * 才静默待答复通知。taskId=null 表示无前台任务（Git / SSH / 审查前台，或有浮层遮挡）。
+   * renderer 只在值变化时发；订阅建立时发一次初值。SEND 面，无往返。
+   */
+  reportForeground(taskId: string | null): void
 
   // ── events（3）────────────────────────────────
   /** PTY 输出订阅；返回显式退订函数（任务删除/组件卸载必调用） */
@@ -706,6 +1248,12 @@ export interface CWBApi {
    * 【v3.2 契约变更·第 18 法】
    */
   onTaskActivity(cb: (e: TaskActivityEvent) => void): Unsubscribe
+  /** v2.3.0 hook 级注意力事件订阅（待答复 / 完成 / 异常 / 退出）；返回显式退订函数 */
+  onTaskAttention(cb: (e: TaskAttentionEvent) => void): Unsubscribe
+  /** v2.3.0 系统通知被点击；返回显式退订函数 */
+  onNotifyOpen(cb: (e: NotifyOpenEvent) => void): Unsubscribe
+  /** v2.3.0 系统通知发送失败；返回显式退订函数 */
+  onNotifyFailed(cb: (e: NotifyFailedEvent) => void): Unsubscribe
 
   // ── dialog（1）───────────────────────────────
   /** 原生目录选择框（main 侧 dialog.showOpenDialog）；取消返回 null */
@@ -714,9 +1262,9 @@ export interface CWBApi {
 
   // ── skills（3，v0.5③）──────────────────────
   /** 全部 skill（用户级+项目级；项目级需先有项目记录） */
-  listSkills(cid?: string): Promise<SkillInfo[]>
+  listSkills(cid?: string, agentId?: SkillAgentId): Promise<SkillInfo[]>
   /** 导入本地 skill 文件夹（复制到目标 scope；同名冲突报错） */
-  importSkillFolder(fromDir: string, target: { scope: 'user' | 'project'; projectId?: string }, cid?: string): Promise<SkillInfo>
+  importSkillFolder(fromDir: string, target: { scope: 'user' | 'project'; projectId?: string }, cid?: string, agentId?: SkillAgentId, fromRemote?: boolean): Promise<SkillInfo>
   /** 移除 skill（回收站 shell.trashItem；main 做 realpath 归属校验） */
   removeSkill(skill: SkillInfo, cid?: string): Promise<void>
 
@@ -739,6 +1287,10 @@ export interface CWBApi {
   checkClaudeUpdate(cid?: string): Promise<{ current: string; latest: string; upToDate: boolean; degraded?: boolean }>
   /** 下载安装 claude CLI（固定模板：native=官方安装器 / npm=npm install -g；输出走 onCliOutput） */
   installClaudeCli(method: 'native' | 'npm', cid?: string): Promise<{ commandId: string }>
+  /** v2.4.2 安装 CodeBuddy CLI（本机固定 npm 模板 / 远程 sudo -S 通道；输出走 onCliOutput） */
+  installCodebuddyCli(cid?: string): Promise<{ commandId: string }>
+  /** v2.4.2 一次性执行 CodeBuddy 账号命令（/login 切换账号、/logout 退出；输出走 onCliOutput） */
+  codebuddyAccountCommand(command: '/login' | '/logout'): Promise<{ commandId: string }>
 
   // ── 应用设置（2，v0.9）─────────────────────
   /** 读取 main 侧应用设置（关闭行为/自启） */
@@ -761,6 +1313,10 @@ export interface CWBApi {
    * 终端输出属不可信内容，OSC 8/WebLinks 链接必须经此出口而非 window.open。
    */
   openExternal(url: string): Promise<boolean>
+
+  // ── 内置使用帮助（v2.4.1）──────────────────
+  /** 读取随版本打包的 docs/使用帮助.md；失败时 text='' 并给 error（不抛异常） */
+  helpGet(): Promise<{ text: string; error?: string }>
 
   // ── 应用自更新（3+1 事件，v1.1.0）──────────
   /**
@@ -862,6 +1418,18 @@ export interface CWBApi {
   probeProviderModels(id: string, cid?: string): Promise<{ ok: boolean; models?: string[]; error?: string }>
   /** v1.7.0 provider 跨作用域复制（源/目标：{kind:'local'} 或 {kind:'remote',id:连接id}；源侧重分配 id） */
   copyProvider(source: { kind: 'local' } | { kind: 'remote'; id: string }, target: { kind: 'local' } | { kind: 'remote'; id: string }, providerId: string): Promise<ProviderConfig>
+
+  // ── v2.6 预置 Agent（设置中心「预置 Agent」+ 新建任务卡片；cid 缺省=本机）──
+  /** 全部预置档案（首拉缺库时按现有 providers/defaultAgentId 一次性播种） */
+  listPresets(cid?: string): Promise<PresetRegistryState>
+  /** 新增/编辑预置（id 空串=新增）；claude+custom 同步投影 providers.json */
+  savePreset(preset: PresetAgentConfig, cid?: string): Promise<PresetAgentConfig>
+  /** 删除预置（同步清除投影 provider）；不存在返回错误 */
+  removePreset(id: string, cid?: string): Promise<void>
+  /** 预置跨作用域复制（「复制到远程…」；目标侧重分配 id，isDefault 不带） */
+  copyPreset(source: { kind: 'local' } | { kind: 'remote'; id: string }, target: { kind: 'local' } | { kind: 'remote'; id: string }, presetId: string): Promise<PresetAgentConfig>
+  /** cc-switch 模式只读视图：读 ~/.claude/settings.json（本机或 VM 侧） */
+  readCcSwitchSettings(cid?: string): Promise<ClaudeCcSwitchView>
   /* ── v2.0 远程文件管理 ──────────────────────────────────────────── */
   /** 目录清单（缺省=远端 home；realpath 解析后返回） */
   listRemoteFiles(cid: string, path?: string): Promise<FilesBrowseResult>
@@ -869,6 +1437,57 @@ export interface CWBApi {
   renameRemote(cid: string, from: string, to: string): Promise<void>
   /** 删除（v2.0.1 用户指令：直接删除不进回收站）：文件=unlink；目录=递归 rm -rf */
   deleteRemote(cid: string, path: string, isDir: boolean): Promise<void>
+  /**
+   * v2.2.4 压缩：dir 内选中条目打 tar.gz（<name>，相对 dir）。碰撞（name 已存在）
+   * 抛错——确认弹窗内就近显示；成功后调用方刷新目录。纯 SSH 与开发连接同链
+   * （connection.exec，不依赖 cwb-server）。
+   */
+  compressRemote(cid: string, dir: string, name: string, entries: string[]): Promise<void>
+  // ── v2.2.5 Git 管理（本地/远程项目同链；结果 {ok} | {ok:false,error}）──
+  /** 发现项目根目录及其子目录下的 git 仓库（非 git 容器项目如 multi-repo 工作区用） */
+  gitListRepos(projectId: string): Promise<{ ok: true; repos: GitRepoEntry[] } | { ok: false; error: string }>
+  gitStatus(projectId: string, repoDir?: string): Promise<{ ok: true; status: GitRepoStatus } | { ok: false; error: string }>
+  /** v2.2.7：branch 给定=只看该分支提交（本地/远程 ref 均可）；缺省=全分支 */
+  gitLog(projectId: string, limit?: number, branch?: string, repoDir?: string): Promise<
+    { ok: true; commits: GitCommitInfo[] } | { ok: false; error: string }
+  >
+  gitCommitDetail(
+    projectId: string,
+    hash: string,
+    repoDir?: string
+  ): Promise<
+    | { ok: true; message: string; author: string; date: string; files: GitCommitFileInfo[] }
+    | { ok: false; error: string }
+  >
+  /** 单文件在某提交的 diff（DiffFileDetail——审查视图同款渲染） */
+  gitCommitFileDiff(
+    projectId: string,
+    hash: string,
+    path: string,
+    repoDir?: string
+  ): Promise<{ ok: true; detail: DiffFileDetail } | { ok: false; error: string }>
+  gitAction(projectId: string, action: GitActionPayload, repoDir?: string): Promise<{ ok: boolean; error?: string }>
+  /**
+   * v2.2.5（用户需求 2026-11-23）：**用当前表单参数探测模型**（新增 provider 不必先
+   * 保存）——draft 字段与 ProviderConfig 同口径；scopeCid 给定时经 VM 探测（远程作用域）。
+   */
+  /**
+   * v2.2.6 Electron 原生 clipboard 桥（终端粘贴/复制与 hash 复制）——Electron 44
+   * clipboard 为 Promise API，但**无 navigator.clipboard 的权限/瞬时手势/焦点约束**
+   * （后者会静默 reject 致粘贴失灵），见 preload 注释。
+   */
+  clipboardReadText(): Promise<string>
+  clipboardWriteText(text: string): Promise<void>
+  probeProviderModelsDraft(
+    draft: {
+      baseUrl: string
+      apiKey: string
+      apiKeyType?: 'auth_token' | 'api_key'
+      format?: 'anthropic' | 'openai'
+      proxyUrl?: string
+    },
+    scopeCid?: string
+  ): Promise<{ ok: boolean; models?: string[]; error?: string }>
   /** 小文本文件双击本机打开（文本扩展白名单 + <10MB；返回本机临时路径） */
   /**
    * v2.1.7 双击编辑（用户确认设计）：读远端文本（≤5MB；二进制拒绝）。
@@ -984,9 +1603,18 @@ export interface CWBApi {
   diffFile(projectId: string, cwd: string, path: string, status: DiffFileEntry['status']): Promise<DiffFileDetail>
   /** 任务结束审查提示（每项目 10 分钟节流；files=0 不推） */
   onReviewHint(cb: (e: ReviewHintEvent) => void): Unsubscribe
+  /** T1：上下文交接建议（TokenGovernor）；初始化监听在 store.initListeners */
+  onHandoffSuggest(cb: (e: HandoffSuggestEvent) => void): Unsubscribe
+  /** 创建续接任务（生成交接文档 + 继承配置 + 注入首条消息），返回新任务 */
+  handoffCreate(taskId: string): Promise<TaskRecord>
+  /** 稍后：静默 30 分钟 */
+  handoffSnooze(taskId: string): Promise<void>
+  /** 仅压缩：手动注入 /compact */
+  handoffCompactNow(taskId: string): Promise<void>
   // ── v2.1.0 SSH 纯终端（不启 claude CLI）─────────────────────────
   /** 打开裸 shell（同连接重开=先关旧会话）；输出经 onSshData 流回 */
-  openSshShell(connectionId: string): Promise<{ ok: boolean; error?: string }>
+  /** W6：wantSid=重开指定实例槽（缺省由 main 分配：首实例=cid，多实例 cid#n）；响应 sid=落地实例 */
+  openSshShell(connectionId: string, wantSid?: string): Promise<{ ok: boolean; error?: string; sid?: string }>
   /** 键入透传（SEND 面，无往返） */
   writeSshShell(connectionId: string, data: string): void
   /** 栅格同步 */
@@ -997,5 +1625,38 @@ export interface CWBApi {
   onSshData(cb: (e: SshDataEvent) => void): Unsubscribe
   /** 会话结束订阅 */
   onSshClosed(cb: (e: SshClosedEvent) => void): Unsubscribe
+  /** 第 2 步 W1 本机终端：打开（cwd=项目目录，2.2）返回会话 */
+  termLocalOpen(cwd: string): Promise<TermLocalSession>
+  termLocalWrite(id: string, data: string): void
+  termLocalResize(id: string, cols: number, rows: number): void
+  termLocalClose(id: string): Promise<void>
+  /** 存活会话清单（关闭确认列进程，2.6） */
+  termLocalList(): Promise<TermLocalSession[]>
+  onTermLocalData(cb: (e: TermLocalDataEvent) => void): Unsubscribe
+  onTermLocalExit(cb: (e: TermLocalExitEvent) => void): Unsubscribe
+  /** 第 2 步 W4：本机任务上下文占用（尾读会话 jsonl；确认单 4.2） */
+  taskUsageGet(cwd: string, sessionId: string, agentId?: AgentId, taskId?: string): Promise<TaskUsageSnapshot>
+  /** P2：远程任务用量（VM 侧 jsonl 尾读，按 agent 解析；失败=空快照） */
+  remoteTaskUsageGet(
+    connectionId: string,
+    cwd: string,
+    sessionId: string,
+    agentId?: AgentId,
+    taskId?: string
+  ): Promise<TaskUsageSnapshot>
+  /** agy 账号 5 小时 / 周剩余用量与重置时间 */
+  agyUsageGet(connectionId?: string, forceRefresh?: boolean): Promise<AgyUsageResult>
+  /** Claude 订阅套餐 5h/周剩余用量与重置时间（探测不到时 UI 回退 token 消耗展示） */
+  claudePlanUsageGet(connectionId?: string, forceRefresh?: boolean): Promise<ClaudePlanUsageResult>
+  /** 当前 CodeBuddy 登录账号的积分余额与到期时间（脱敏） */
+  codebuddyCreditsGet(connectionId?: string, forceRefresh?: boolean): Promise<CodeBuddyCreditsResult>
+  /** 第 2 步 W4+：模型下拉探测结果（2026-12-01 所有者指令） */
+  modelsDetectGet(taskId: string): Promise<ModelsDetectResult>
+  /** 2026-12-01 所有者指令：交付清单（任务目录 .cwb/deliverables.json） */
+  deliverablesGet(taskId: string): Promise<DeliverablesResult>
+  /** R1：恢复前陈旧会话风险（空闲>5min 且上下文>100k） */
+  resumeRiskCheck(taskId: string): Promise<ResumeRiskResult>
+  /** R2：收工前压缩（任务空闲时注入 /compact） */
+  wrapupCompact(taskId: string): Promise<void>
   reportSmoke(payload: string): void
 }

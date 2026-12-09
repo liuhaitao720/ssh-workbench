@@ -1232,6 +1232,7 @@ export const zh = {
   'tab.usage.claudeDetailTitle':
     '累计总消耗：{total}\n主要消耗：{primary}（{pct}%）\n· 新输入：{input}\n· 写缓存：{cacheWrite}\n· 读缓存：{cacheRead}\n· 输出：{output}',
   'tab.usage.claudeEmptyTitle': '当前任务暂无 Token 消耗记录',
+  'tab.usage.claudePlanTag': '套餐',
   'tab.usage.agy5h': '5h',
   'tab.usage.agyWeekly': '周',
   'tab.usage.agyDisabled': '停用',
@@ -2528,6 +2529,7 @@ export const en: Record<MessageKey, string> = {
   'tab.usage.claudeDetailTitle':
     'Total consumed: {total}\nPrimary: {primary} ({pct}%)\n· Input: {input}\n· Cache write: {cacheWrite}\n· Cache read: {cacheRead}\n· Output: {output}',
   'tab.usage.claudeEmptyTitle': 'No token usage recorded for current task yet',
+  'tab.usage.claudePlanTag': 'Plan',
   'tab.usage.agy5h': '5h',
   'tab.usage.agyWeekly': 'Wk',
   'tab.usage.agyDisabled': 'disabled',

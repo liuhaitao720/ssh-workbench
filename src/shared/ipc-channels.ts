@@ -143,6 +143,8 @@ const HANDLE = {
   RemoteTaskUsageGet: 'cwb:remote-task-usage:get',
   /** agy 账号 5 小时 / 周剩余用量与重置时间探测 */
   AgyUsageGet: 'cwb:agy-usage:get',
+  /** Claude 订阅套餐 5h/周剩余用量与重置时间探测（探测不到时 UI 回退 token 展示） */
+  ClaudePlanUsageGet: 'cwb:claude-plan-usage:get',
   /** CodeBuddy 当前登录账号积分余额与到期时间（cc-switch 同款只读查询） */
   CodeBuddyCreditsGet: 'cwb:codebuddy-credits:get',
   /** 第 2 步 W4+：模型下拉探测（provider 预设/探测 ∪ 会话观测 + 档位映射；2026-12-01 指令） */

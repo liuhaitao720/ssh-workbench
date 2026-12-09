@@ -56,6 +56,7 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
   const uiSplit = useAppStore((s) => s.uiSettings.sshSplit?.[connectionId])
   const openCids = useAppStore((s) => s.sshOpenCids)
   const hostRef = useRef<HTMLDivElement>(null)
+  const splitBodyRef = useRef<HTMLDivElement>(null)
   /** 拖拽中的即时值（null=用持久值） */
   const [dragSplit, setDragSplit] = useState<number | null>(null)
   /** v2.1.3 Shift+右键菜单锚点（普通右键=智能复制/粘贴——对齐开发终端） */
@@ -83,7 +84,7 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
   // ── 分栏拖拽（mousedown → move → up；对齐 sidebar-resizer 先例）────────
   const onSplitterDown = (e: ReactMouseEvent<HTMLDivElement>): void => {
     e.preventDefault()
-    const host = hostRef.current
+    const host = splitBodyRef.current ?? hostRef.current
     if (host === null) return
     const startY = e.clientY
     const total = host.clientHeight
@@ -149,6 +150,8 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
         </span>
       </div>
 
+      {/* 上下分栏主体：扣除顶部工具栏后的独立剩余空间，避免两个百分比之和叠加 toolbar/splitter 溢出 */}
+      <div className="ssh-split-body" ref={splitBodyRef}>
       {/* 上：裸 shell（每连接一台，非当前台仅隐藏不卸载）；冻结层复用 term-frozen 视觉 */}
       <div
         className="ssh-term-wrap"
@@ -252,13 +255,14 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
         onKeyDown={splitterKeyDown}
       />
 
-      {/* 下：远程文件面板（复用；同连接） */}
-      <div className="ssh-files-host" style={{ height: `${Math.round((1 - split) * 1000) / 10}%` }}>
+      {/* 下：远程文件面板（复用；同连接）— 由 flex:1 1 0 精确吃满扣除上栏与分隔条后的剩余高度 */}
+      <div className="ssh-files-host">
         {connState === 'connected' ? (
           <RemoteFilesPanel connectionId={cid} sid={connectionId} />
         ) : (
           <div className="ssh-files-frozen">{t('ssh.filesFrozen')}</div>
         )}
+      </div>
       </div>
     </div>
   )
