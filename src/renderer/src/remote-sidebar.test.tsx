@@ -537,6 +537,28 @@ describe('设置中心「远程连接」分类', () => {
     expect(saved.user).toBe('dev')
     expect(saved.authMethod).toBe('key')
     expect(saved.keyPath).toBe('C:\\Users\\me\\.ssh\\id_ed25519')
+    // v2.7.0 本地镜像模式开关默认关闭（不落盘）
+    expect(saved.localMirrorEnabled).toBeUndefined()
+  })
+
+  it('连接档案本地镜像开发模式（模式 L）开关：默认关闭，手动打开后随档案保存', async () => {
+    const { api, section } = await openConnectionsSection()
+    fireEvent.click(within(section).getByRole('button', { name: '新增连接' }))
+    const form = screen.getByRole('form', { name: '远程连接' })
+    const toggle = within(form).getByTestId('conn-local-mirror-toggle') as HTMLInputElement
+    expect(toggle.checked).toBe(false)
+    fireEvent.click(toggle)
+    expect(toggle.checked).toBe(true)
+    fireEvent.change(within(form).getByLabelText('名称'), { target: { value: 'VM-L' } })
+    fireEvent.change(within(form).getByLabelText('主机'), { target: { value: '192.168.80.201' } })
+    fireEvent.change(within(form).getByLabelText('用户名'), { target: { value: 'dev' } })
+    fireEvent.change(within(form).getByLabelText('私钥路径'), {
+      target: { value: 'C:\\Users\\me\\.ssh\\id_ed25519' }
+    })
+    fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.saveConnection).toHaveBeenCalled())
+    const saved = vi.mocked(api.saveConnection).mock.calls[0][0]
+    expect(saved.localMirrorEnabled).toBe(true)
   })
 
   // v1.7.2：连接与自检页自带连接入口（用户实测——此前要到 CLI 锁定页才有连接按钮）
@@ -581,6 +603,29 @@ describe('设置中心「远程连接」分类', () => {
     expect(saved.authMethod).toBe('password')
     expect(saved.password).toBe('pw-plain-123')
     expect(saved.passwordEncrypted).toBeUndefined()
+  })
+
+  // v2.8.0 多端点故障转移（2026-12-13 用户需求：Tailscale 不通切 IPv6——一条档案
+  // 多个连接参数）：备选地址逗号/空白/分号混拆 → 保序去重落 alternateHosts
+  it('连接档案 CRUD：备选地址拆分去重落 payload（alternateHosts）', async () => {
+    const { api, section } = await openConnectionsSection()
+    fireEvent.click(within(section).getByRole('button', { name: '新增连接' }))
+    const form = screen.getByRole('form', { name: '远程连接' })
+    fireEvent.change(within(form).getByLabelText('名称'), { target: { value: 'home-alt' } })
+    fireEvent.change(within(form).getByLabelText('主机'), { target: { value: '100.99.205.96' } })
+    // 混分隔（逗号+空格+分号）+ 重复项 → 去重；空段跳过
+    fireEvent.change(within(form).getByLabelText('备选地址'), {
+      target: { value: ' 2001:db8::1 , 2001:db8::1;;  10.0.0.9 ' }
+    })
+    fireEvent.change(within(form).getByLabelText('用户名'), { target: { value: 'lht' } })
+    fireEvent.change(within(form).getByLabelText('私钥路径'), { target: { value: 'C:\\Users\\me\\.ssh\\id_ed25519' } })
+    fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.saveConnection).toHaveBeenCalled())
+    const saved = vi.mocked(api.saveConnection).mock.calls[0][0]
+    expect(saved.alternateHosts).toEqual([
+      '2001:db8::1',
+      '10.0.0.9'
+    ])
   })
 
   it('测试连接（2.1/2.2）：连接类失败展示分级错误 + 四类排障提示（9.2）', async () => {

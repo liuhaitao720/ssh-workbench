@@ -35,6 +35,8 @@ const h = vi.hoisted(() => {
       spawnCalls: Array<{ taskId: string; args: string[]; cwd: string; providerEnv?: Record<string, string> }>
       writes: Array<{ taskId: string; data: string }>
       resizes: Array<{ taskId: string; cols: number; rows: number }>
+      /** FakePtyManager 内部在跑集（测试直接播种「本机在跑」用于路由判别） */
+      runningIds: Set<string>
       callbacks: { onData: (e: { taskId: string; data: string }) => void; onExit: (taskId: string) => void }
       kill: (taskId: string) => void
       isRunning: (taskId: string) => boolean
@@ -419,6 +421,334 @@ describe('registerIpcHandlers（electron mock：记录型 ipcMain + 广播窗口
     expect(r.remote).toBe(true)
     expect(r.modifiedAt?.[filePath]).toBe(futureMs)
     expect(r.files.some((f) => f.path === filePath && (f.mtimeMs ?? 0) > Date.now())).toBe(true)
+  })
+
+  // ── v2.8 模式 L（设计_异地开发调试部署方案 §14，决议⑦）：镜像项目任务全链路本地化 ──
+  it('镜像项目 createTask 走本地链路（cwd=镜像目录）；镜像 IPC 守卫三防线', async () => {
+    // 假连接管理器：addProject 对远程项目做 getState + test -d 探测（照 DeliverablesGet 远程用例）
+    const conn = {
+      onStateChange: () => () => {},
+      onLog: () => () => {},
+      getState: () => 'connected',
+      exec: async (_cid: string, cmd: string) => {
+        if (cmd.includes('test -d') && cmd.includes('printf x')) {
+          return { code: 0, stdout: 'x', stderr: '' }
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      }
+    } as unknown as ConnectionManager
+    h.handleCalls.length = 0
+    h.onCalls.length = 0
+    h.ctx = registerIpcHandlers(createAppContext({ connection: conn }))
+
+    // ① 本地项目 create → errLocal（远早于任何 git 调用，不依赖连接档案）
+    const localDir = join(h.tempDir, 'work', 'local-only')
+    mkdirSync(localDir, { recursive: true })
+    const local = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, localDir)
+    await expect(invoke(IpcChannels.ProjectsMirrorCreate, local.id)).rejects.toThrow(
+      /仅远程项目可创建本地镜像/
+    )
+
+    // ② create 幂等：开启模式 L 后，已带 mirrorDir 的记录原样返回（未开启开关时拒绝）
+    const projDir = join(h.tempDir, 'work', 'mirror-proj')
+    mkdirSync(projDir, { recursive: true })
+    const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, projDir, 'conn-m1')
+    const mirrorDir = join(h.tempDir, 'mirrors', 'mirror-proj')
+    mkdirSync(mirrorDir, { recursive: true })
+    h.ctx!.projects.setMirrorDir(proj.id, mirrorDir)
+    // 默认未开启模式 L 开关 → 拒绝镜像操作
+    await expect(invoke(IpcChannels.ProjectsMirrorCreate, proj.id)).rejects.toThrow(
+      /尚未开启本地镜像开发模式/
+    )
+    // 手动开启该连接的模式 L 开关
+    h.ctx!.connections.save({
+      id: 'conn-m1',
+      name: 'm1',
+      host: '127.0.0.1',
+      port: 22,
+      user: 'u1',
+      authMethod: 'key',
+      keyPath: join(h.tempDir, 'k1'),
+      localMirrorEnabled: true,
+      createdAt: new Date().toISOString()
+    })
+    const again = await invoke<ProjectRecord>(IpcChannels.ProjectsMirrorCreate, proj.id)
+    expect(again.mirrorDir).toBe(mirrorDir)
+
+    // ③ sync 对未建镜像的远程项目 → 开启开关后报 errNotCreated（指引先走「创建本地镜像」）
+    h.ctx!.connections.save({
+      id: 'conn-m3',
+      name: 'm3',
+      host: '127.0.0.3',
+      port: 22,
+      user: 'u3',
+      authMethod: 'key',
+      keyPath: join(h.tempDir, 'k3'),
+      localMirrorEnabled: true,
+      createdAt: new Date().toISOString()
+    })
+    const noMirrorDir = join(h.tempDir, 'work', 'no-mirror')
+    mkdirSync(noMirrorDir, { recursive: true })
+    const noMirror = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, noMirrorDir, 'conn-m3')
+    const raw = await invoke(IpcChannels.ProjectsMirrorSync, noMirror.id).catch(
+      (e: unknown) => (e instanceof Error ? e.message : String(e))
+    )
+    expect(raw).toContain('尚未创建本地镜像')
+
+    // ④ 路由核心：镜像项目 createTask 走本地链路——remoteCid 派生被 mirrorDir 短路，
+    // FakePtyManager（本机）收到 spawn 且 cwd=镜像目录（决议⑦：agent 进程在本机）
+    const task = await invoke<TaskRecord>(IpcChannels.TasksCreate, proj.id, '本地开发', {
+      isolation: 'shared'
+    })
+    expect(currentPty().spawnCalls).toEqual([
+      {
+        taskId: task.id,
+        args: ['--session-id', task.id, '-n', '本地开发', '--settings', settingsPathOf(task.id)],
+        cwd: mirrorDir
+      }
+    ])
+    expect(task.cwd).toBe(mirrorDir)
+    expect(task.worktreePath).toBeUndefined()
+  })
+
+  // ── v2.8 任务级开发模式（routeMode，2026-12-13 用户指令）─────────────────
+  it('镜像项目逐任务路由：本地任务杀本机树；routeMode="remote" 任务走远端（removeProject 判别器）', async () => {
+    const conn = {
+      onStateChange: () => () => {},
+      onLog: () => () => {},
+      getState: () => 'connected',
+      exec: async (_cid: string, cmd: string) => {
+        if (cmd.includes('test -d') && cmd.includes('printf x')) {
+          return { code: 0, stdout: 'x', stderr: '' }
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      }
+    } as unknown as ConnectionManager
+    h.handleCalls.length = 0
+    h.onCalls.length = 0
+    h.ctx = registerIpcHandlers(createAppContext({ connection: conn }))
+
+    h.ctx!.connections.save({
+      id: 'conn-r1',
+      name: 'r1',
+      host: '127.0.0.2',
+      port: 22,
+      user: 'ur1',
+      authMethod: 'key',
+      keyPath: join(h.tempDir, 'kr1'),
+      localMirrorEnabled: true,
+      createdAt: new Date().toISOString()
+    })
+    const projDir = join(h.tempDir, 'work', 'route-proj')
+    mkdirSync(projDir, { recursive: true })
+    const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, projDir, 'conn-r1')
+    const mirrorDir = join(h.tempDir, 'mirrors', 'route-proj')
+    mkdirSync(mirrorDir, { recursive: true })
+    h.ctx!.projects.setMirrorDir(proj.id, mirrorDir)
+
+    // 两条在手任务：一个模式 L（默认本地）、一个模式 R（routeMode='remote'）。
+    // FakePtyManager.runningIds 直接播种「本机在跑」——路由若错，removeProject 会把
+    // 模式 R 任务也当本地杀掉（正是 L1 修掉的 bug 形态）。
+    const mk = (name: string, routeMode?: 'remote'): TaskRecord => ({
+      id: `task-${name}`,
+      projectId: proj.id,
+      name,
+      sessionId: `task-${name}`,
+      cwd: mirrorDir,
+      status: 'running',
+      ...(routeMode !== undefined ? { routeMode } : {}),
+      createdAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString()
+    })
+    const taskL = mk('本地')
+    const taskR = mk('远端', 'remote')
+    h.ctx!.tasks.upsert(taskL)
+    h.ctx!.tasks.upsert(taskR)
+    const fake = currentPty()
+    fake.runningIds.add(taskL.id)
+    fake.runningIds.add(taskR.id)
+
+    await invoke(IpcChannels.ProjectsRemove, proj.id)
+
+    // 模式 L → 本地树被杀（runningIds 移除）；模式 R → 远端 manager 查无此任务（false）
+    // → 不触碰本机树（runningIds 保留）
+    expect(fake.runningIds.has(taskL.id)).toBe(false)
+    expect(fake.runningIds.has(taskR.id)).toBe(true)
+    // 两条任务记录均随项目清除
+    expect(h.ctx!.tasks.list(proj.id)).toEqual([])
+  })
+
+  // ── v2.8 镜像状态检测（§14 胶囊数据源；ProjectsMirrorStatus）──────────────
+  it('ProjectsMirrorStatus：守卫两道 + 真仓往返（本地层对齐态 + 远端检出分支探测）', async () => {
+    const conn = {
+      onStateChange: () => () => {},
+      onLog: () => () => {},
+      getState: () => 'connected',
+      exec: async (_cid: string, cmd: string) => {
+        if (cmd.includes('test -d') && cmd.includes('printf x')) {
+          return { code: 0, stdout: 'x', stderr: '' }
+        }
+        // 远端检出分支探测（best-effort）：回一个与镜像不同的分支名——renderer 据此提示
+        if (cmd.includes('rev-parse') && cmd.includes('--abbrev-ref')) {
+          return { code: 0, stdout: 'feature/probe\n', stderr: '' }
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      }
+    } as unknown as ConnectionManager
+    h.handleCalls.length = 0
+    h.onCalls.length = 0
+    h.ctx = registerIpcHandlers(createAppContext({ connection: conn }))
+
+    // ① 本地项目 → errLocal
+    const localDir = join(h.tempDir, 'work', 'st-local')
+    mkdirSync(localDir, { recursive: true })
+    const local = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, localDir)
+    await expect(invoke(IpcChannels.ProjectsMirrorStatus, local.id)).rejects.toThrow(
+      /仅远程项目可创建本地镜像/
+    )
+
+    // ② 远程项目未建镜像 → 开启模式 L 开关后报 errNotCreated
+    h.ctx!.connections.save({
+      id: 'conn-s1',
+      name: 'home',
+      host: '127.0.0.1',
+      port: 22,
+      user: 'tester',
+      authMethod: 'key',
+      keyPath: join(h.tempDir, 'no-such-key'),
+      localMirrorEnabled: true,
+      createdAt: new Date().toISOString()
+    })
+    const bareDir = join(h.tempDir, 'work', 'st-bare')
+    mkdirSync(bareDir, { recursive: true })
+    const bare = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, bareDir, 'conn-s1')
+    await expect(invoke(IpcChannels.ProjectsMirrorStatus, bare.id)).rejects.toThrow(/尚未创建本地镜像/)
+
+    // ③ 真仓往返：home 仓（master@1 commit）→ 本地 clone 为镜像 → 检测应报对齐态。
+    //    连接档案直写 connections.json（store 每次操作重读文件——认证缝取 keyPath 即可，
+    //    本地路径 remote 不会触达 ssh）。git 需在 PATH（仓库自身测试先例 initRepoWithCommit）。
+    const homeRepo = join(h.tempDir, 'home', 'st-repo')
+    mkdirSync(homeRepo, { recursive: true })
+    await execFileAsync('git', ['-c', 'init.defaultBranch=master', 'init'], { cwd: homeRepo })
+    await execFileAsync(
+      'git',
+      ['-c', 'user.name=CWB Test', '-c', 'user.email=cwb-test@example.invalid', 'commit', '--allow-empty', '-m', 'init'],
+      { cwd: homeRepo }
+    )
+    const mirrorDir = join(h.tempDir, 'mirrors', 'st-repo')
+    await execFileAsync('git', ['clone', homeRepo, mirrorDir])
+    writeFileSync(
+      join(h.tempDir, 'connections.json'),
+      JSON.stringify({
+        connections: [
+          {
+            id: 'conn-s1',
+            name: 'home',
+            host: '127.0.0.1',
+            port: 22,
+            user: 'tester',
+            authMethod: 'key',
+            keyPath: join(h.tempDir, 'no-such-key'),
+            localMirrorEnabled: true,
+            createdAt: new Date().toISOString()
+          }
+        ]
+      })
+    )
+    const projDir = join(h.tempDir, 'work', 'st-proj')
+    mkdirSync(projDir, { recursive: true })
+    const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, projDir, 'conn-s1')
+    h.ctx!.projects.setMirrorDir(proj.id, mirrorDir)
+
+    const r = await invoke<{
+      status: { branch: string; dirtyCount: number; ahead: number | null; behind: number | null; newBranch: boolean; offline: boolean }
+      remoteBranch?: string
+    }>(IpcChannels.ProjectsMirrorStatus, proj.id)
+    expect(r.status.branch).toBe('master')
+    expect(r.status.dirtyCount).toBe(0)
+    expect(r.status.ahead).toBe(0)
+    expect(r.status.behind).toBe(0)
+    expect(r.status.newBranch).toBe(false)
+    expect(r.status.offline).toBe(false)
+    // 远端检出分支：与镜像同分支名的探测输出如实透传（此处桩回 feature/probe——
+    // renderer 侧「远端检出其他分支」提示的分叉素材）
+    expect(r.remoteBranch).toBe('feature/probe')
+  })
+
+  it('模式 L Git 工作台路由：镜像项目 GitListRepos/GitStatus 走本地镜像仓（remote 桩空输出反证本地真跑）', async () => {
+    // 远端 exec 桩：仅应答 ProjectsAdd 的目录探测（x）；git 相关命令一律回空 stdout——
+    // 若 git 误路由 remoteGitRunner（把本机镜像路径发远端 exec），gitRepoStatus 解析
+    // 空输出必败；ok:true + 分支 master 即证本地 runner 真跑。
+    const conn = {
+      onStateChange: () => () => {},
+      onLog: () => () => {},
+      getState: () => 'connected',
+      exec: async (_cid: string, cmd: string) => {
+        if (cmd.includes('test -d') && cmd.includes('printf x')) {
+          return { code: 0, stdout: 'x', stderr: '' }
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      }
+    } as unknown as ConnectionManager
+    h.handleCalls.length = 0
+    h.onCalls.length = 0
+    h.ctx = registerIpcHandlers(createAppContext({ connection: conn }))
+
+    // 真仓往返（同 ProjectsMirrorStatus 用例骨架）：home 仓 → 本地 clone 为镜像
+    const homeRepo = join(h.tempDir, 'home', 'git-route')
+    mkdirSync(homeRepo, { recursive: true })
+    await execFileAsync('git', ['-c', 'init.defaultBranch=master', 'init'], { cwd: homeRepo })
+    await execFileAsync(
+      'git',
+      ['-c', 'user.name=CWB Test', '-c', 'user.email=cwb-test@example.invalid', 'commit', '--allow-empty', '-m', 'init'],
+      { cwd: homeRepo }
+    )
+    const mirrorDir = join(h.tempDir, 'mirrors', 'git-route')
+    await execFileAsync('git', ['clone', homeRepo, mirrorDir])
+    writeFileSync(
+      join(h.tempDir, 'connections.json'),
+      JSON.stringify({
+        connections: [
+          {
+            id: 'conn-s1',
+            name: 'home',
+            host: '127.0.0.1',
+            port: 22,
+            user: 'tester',
+            authMethod: 'key',
+            keyPath: join(h.tempDir, 'no-such-key'),
+            localMirrorEnabled: true,
+            createdAt: new Date().toISOString()
+          }
+        ]
+      })
+    )
+    const projDir = join(h.tempDir, 'work', 'git-route')
+    mkdirSync(projDir, { recursive: true })
+    const proj = await invoke<ProjectRecord>(IpcChannels.ProjectsAdd, projDir, 'conn-s1')
+    h.ctx!.projects.setMirrorDir(proj.id, mirrorDir)
+
+    // GitListRepos：镜像项目不再远端扫描 → 直接返回镜像仓单条（relPath '.'）
+    const repos = await invoke<{ repos: Array<{ name: string; relPath: string; dir: string }> }>(
+      IpcChannels.GitListRepos,
+      proj.id
+    )
+    expect(repos.repos).toEqual([{ name: proj.name, relPath: '.', dir: mirrorDir }])
+
+    // GitStatus（显式 repoDir=镜像仓）：本地真跑 → master
+    const st = await invoke<{ ok: boolean; status?: { current: string } }>(
+      IpcChannels.GitStatus,
+      proj.id,
+      mirrorDir
+    )
+    expect(st.ok).toBe(true)
+    expect(st.status?.current).toBe('master')
+
+    // 镜像仓外目录 → gitRunnerFor 守卫拒绝（防借镜像项目 id 摸本机任意目录）
+    await expect(invoke(IpcChannels.GitStatus, proj.id, join(h.tempDir, 'elsewhere'))).resolves.toEqual({
+      ok: false,
+      error: 'git: project not found or not a git repo'
+    })
   })
 
   it('createTask(shared)：新会话参数、cwd=项目根、running 落档并广播 TaskUpdate', async () => {

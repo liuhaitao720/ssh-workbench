@@ -19,6 +19,7 @@ import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
 import { Icon } from './icons'
 import { TaskUsageBadge } from './TaskUsageBadge'
+import { MirrorCapsule } from './MirrorCapsule'
 import { computeTransfersPos, TransfersPopoverContent, XFER_POP_WIDTH } from './TransfersPopover'
 
 /**
@@ -654,6 +655,8 @@ export function TaskTermStrip({ task, remote }: { task: TaskRecord; remote: bool
           </span>
         </>
       )}
+      {/* v2.8 模式 L（§14）：镜像状态胶囊（仅模式 L 任务渲染；mode R 与普通任务 null） */}
+      <MirrorCapsule task={task} />
     </div>
       {/* 2026-12-01 所有者指令：完整传输弹窗——与文件浮窗并存的第二个浮窗，点[下载]即弹出 */}
       {xferPopOpen &&

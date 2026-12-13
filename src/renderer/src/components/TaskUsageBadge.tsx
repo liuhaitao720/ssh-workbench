@@ -11,7 +11,7 @@ import type {
   TaskRecord
 } from '../../../shared/types'
 import { useI18n } from '../i18n'
-import { useAppStore } from '../store'
+import { connectionIdOfTask, useAppStore } from '../store'
 import { Icon } from './icons'
 
 const CODEBUDDY_CREDITS_URL = 'https://www.codebuddy.cn/home/'
@@ -300,7 +300,10 @@ export function TaskUsageBadge({ task }: { task: TaskRecord }): React.JSX.Elemen
   const tr = useI18n()
   const agentId = task.agentId ?? 'claude'
   const taskUsage = useAppStore((s) => s.usageByTask[task.id])
-  const connectionId = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
+  // 用量通道与终端同源一判（connectionIdOfTask）：模式 L（镜像项目+未显式回远端）
+  // → undefined=读本机 CLI 登录态；此前裸取 project.connectionId 把镜像项目积分
+  // 查询路由到远端 VM——VM 未登录 codebuddy → 胶囊误报「未登录」（2026-12-13 用户报告）
+  const connectionId = useAppStore((s) => connectionIdOfTask(s, task))
 
   const fetchAgy = useCallback(
     (force: boolean) => window.cwb.agyUsageGet(connectionId, force),

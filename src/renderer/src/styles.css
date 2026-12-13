@@ -437,6 +437,26 @@ button {
   border-color: var(--border-3);
 }
 
+/* v2.7.0 端口转发状态胶囊（§9.1）：SSH 终端工具条上的活跃规则计数；
+   title 逐条明细（local→remote），无 ::before 圆点（与连接状态区分） */
+.forwards-pill {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 15px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-3);
+  color: var(--text-2);
+  background: var(--bg-sel);
+  cursor: default;
+}
+.forwards-pill[data-active='true'] {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+}
+
 .server-children {
   margin: 2px 0 4px 14px;
   padding-left: 8px;
@@ -4393,6 +4413,34 @@ button {
 @media (prefers-reduced-motion: no-preference){.ctx-usage-btn[data-loading='true'] .ctx-usage-refresh svg{animation:ctx-usage-spin .9s linear infinite}}
 @keyframes ctx-usage-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 
+/* ── v2.8 模式 L（§14）：任务终端右上角镜像状态胶囊 —— 分支 + commit 对齐态；
+   data-state 定色：aligned=ok / ahead·behind·diverged·new=warn / offline·checking=灰 ── */
+.mirror-cap{display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 7px;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-sel);color:var(--text-2);font-size:11px;line-height:1;cursor:pointer;white-space:nowrap;box-sizing:border-box}
+.mirror-cap:hover{background:var(--bg-sel-hover);color:var(--text-1)}
+.mirror-cap-branch{font-family:var(--mono);font-size:10px;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+.mirror-cap-align{color:var(--text-2);font-variant-numeric:tabular-nums}
+.mirror-cap[data-state='aligned'] .mirror-cap-align{color:var(--ok)}
+.mirror-cap[data-state='ahead'] .mirror-cap-align,.mirror-cap[data-state='behind'] .mirror-cap-align,.mirror-cap[data-state='diverged'] .mirror-cap-align,.mirror-cap[data-state='new'] .mirror-cap-align{color:var(--warn-text)}
+.mirror-cap[data-state='offline'] .mirror-cap-align,.mirror-cap[data-state='checking'] .mirror-cap-align{color:var(--text-3)}
+.mirror-cap-dirty{color:var(--dot-busy);font-size:10px;font-variant-numeric:tabular-nums}
+/* 状态浮窗（2026-12-13 用户指令：分支信息做成浮窗，与 Git 工作台入口组合）：
+   贴胶囊右对齐下弹；明细行 k/v 两列 + 动作行 + 工作台入口 */
+.mirror-pop{position:absolute;right:0;top:24px;z-index:240;width:300px;display:flex;flex-direction:column;gap:8px;background:var(--bg-dialog);border:1px solid var(--border-3);border-radius:8px;box-shadow:var(--shadow-md);padding:10px}
+.mirror-pop-head{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-2);font-weight:500}
+.mirror-pop-rows{display:flex;flex-direction:column;gap:5px}
+.mirror-pop-row{display:flex;align-items:baseline;gap:8px;font-size:11px}
+.mirror-pop-k{flex:none;width:76px;color:var(--text-3)}
+.mirror-pop-v{color:var(--text-1);min-width:0;word-break:break-all}
+.mirror-pop-v[data-state='aligned']{color:var(--ok)}
+.mirror-pop-v[data-state='ahead'],.mirror-pop-v[data-state='behind'],.mirror-pop-v[data-state='diverged'],.mirror-pop-v[data-state='new']{color:var(--warn-text)}
+.mirror-pop-v[data-state='offline'],.mirror-pop-v[data-state='checking']{color:var(--text-3)}
+.mirror-pop-dirty{color:var(--dot-busy)}
+.mirror-pop-diff-note{color:var(--warn-text);font-size:10px}
+.mirror-pop-msg{font-size:10px;color:var(--text-3);max-height:72px;overflow:auto;white-space:pre-wrap;word-break:break-all;background:var(--bg-input);border-radius:4px;padding:4px}
+.mirror-pop-acts{display:flex;gap:6px;flex-wrap:wrap}
+.mirror-pop-foot{border-top:1px solid var(--border-soft);padding-top:8px}
+.mirror-pop .btn{justify-content:flex-start}
+
 /* ── 第 2 步 W4+（2026-12-01）：模型浮层探测下拉区 ── */
 .term-model-detect{display:flex;flex-direction:column;gap:2px;padding:4px 8px 6px}
 .term-model-detect-label{color:var(--text-4);font-size:11px}
@@ -4614,3 +4662,58 @@ button {
 .nt-iso-block{display:flex;flex-direction:column;gap:6px}
 .nt-iso-label{font-size:12px;color:var(--text-3);font-weight:500;margin:0}
 .nt-iso-block .dialog-hint{margin:0}
+
+/* 端口转发规则编辑器：单行网格（名称 | 本地端口 → 远端 127.0.0.1 | 远端端口 | 自动启用 | 删除），表头只出现一次 */
+.forwards-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.forward-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) 84px 16px auto 84px auto 28px;
+  align-items: center;
+  gap: 6px;
+}
+.forward-row[data-enabled='false'] .forward-name,
+.forward-row[data-enabled='false'] .forward-port,
+.forward-row[data-enabled='false'] .forward-host {
+  opacity: 0.55;
+}
+.forward-head {
+  font-size: 10.5px;
+  color: var(--text-3, var(--text-2));
+}
+.forward-row .settings-num {
+  width: 100%;
+  box-sizing: border-box;
+}
+.forward-row .settings-input {
+  min-width: 0;
+}
+.forward-arrow {
+  text-align: center;
+  color: var(--text-2);
+}
+.forward-host {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.forward-enabled {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.forward-remove {
+  padding: 2px 0;
+  width: 28px;
+}
+.forward-error {
+  grid-column: 1 / -1;
+  margin: 0;
+}

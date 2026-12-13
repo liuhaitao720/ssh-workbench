@@ -93,3 +93,41 @@ export function ConnectErrorToast() {
     </div>
   )
 }
+
+/** v2.8 模式 L（§14）：镜像动作失败轻提示——create/sync/push 的失败文案 / git 诊断尾部浮出
+ *  （连接失败 toast 同款交互与样式类；git 非零退出原样透出，含 updateInstead 拒收诊断） */
+export function MirrorErrorToast() {
+  const t = useI18n()
+  const projects = useAppStore((s) => s.projects)
+  const mirrorError = useAppStore((s) => s.mirrorError)
+  const dismissMirrorError = useAppStore((s) => s.dismissMirrorError)
+  if (mirrorError === null) return null
+  const project = projects.find((p) => p.id === mirrorError.projectId)
+
+  return (
+    <div
+      className="connect-error-toast"
+      role="alert"
+      data-testid="mirror-error-toast"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) dismissMirrorError()
+      }}
+    >
+      <div className="connect-error-head">
+        <b>
+          {t('mirror.actionFailed')}
+          {project !== undefined ? ` · ${project.name}` : ''}
+        </b>
+        <button
+          type="button"
+          className="btn small"
+          aria-label={t('common.close')}
+          onClick={dismissMirrorError}
+        >
+          ×
+        </button>
+      </div>
+      <div className="connect-error-msg">{mirrorError.message}</div>
+    </div>
+  )
+}

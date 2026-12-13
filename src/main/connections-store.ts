@@ -3,7 +3,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { safeStorage } from 'electron'
 import type { Language } from '../shared/i18n'
-import type { ConnectionRecord } from '../shared/types'
+import type { ConnectionRecord, PortForwardRule } from '../shared/types'
 import { ConnectionError } from './ssh/errors'
 
 /**
@@ -62,7 +62,20 @@ export function connectionMessage(lang: Language, key: ConnectionMsgKey): string
       zh: '凭据解密失败（系统密钥串变更或文件损坏），请重新输入密码',
       en: 'Failed to decrypt stored credential (keychain changed or file corrupted); re-enter the password'
     },
-    passwordEmpty: { zh: '密码解密结果为空，请重新保存连接', en: 'Decrypted password is empty; re-save the connection' }
+    passwordEmpty: { zh: '密码解密结果为空，请重新保存连接', en: 'Decrypted password is empty; re-save the connection' },
+    forwardShape: { zh: '端口转发规则数据不完整', en: 'Incomplete port-forward rule data' },
+    forwardHost: {
+      zh: '端口转发仅允许远端 127.0.0.1（回环白名单）',
+      en: 'Port forwarding only allows remote host 127.0.0.1 (loopback whitelist)'
+    },
+    forwardPort: {
+      zh: '转发端口必须是 1-65535 的整数且本地端口不重复',
+      en: 'Forward ports must be unique integers between 1 and 65535'
+    },
+    forwardUnavailable: {
+      zh: '当前连接栈不支持端口转发',
+      en: 'The current connection stack does not support port forwarding'
+    }
   } as const
   return M[key][lang === 'en' ? 'en' : 'zh']
 }
@@ -71,6 +84,7 @@ export type ConnectionMsgKey =
   | 'shape' | 'name' | 'host' | 'port' | 'user' | 'authMethod'
   | 'keyPath' | 'passwordRequired' | 'encryptionUnavailable' | 'notFound'
   | 'keyUnreadable' | 'credentialCorrupt' | 'passwordEmpty' | 'duplicate'
+  | 'forwardShape' | 'forwardHost' | 'forwardPort' | 'forwardUnavailable'
 
 /** 解析后的保存入参：档案 + 明文 password（undefined=保持既有密文；''=清除） */
 export interface ParsedConnectionInput {
@@ -83,6 +97,11 @@ export interface ParsedConnectionInput {
  * 非法抛带文案 Error）。raw 额外接受一次性明文字段 `password`（string）：
  * 仅在 main 侧加密为 passwordEncrypted 后即刻丢弃，不进任何持久化/日志。
  */
+/** SSH 用户名/主机名安全令牌：非空、禁前导 `-`（防 git/ssh 选项注入）、禁空白/换行/控制字符 */
+function isSafeSshToken(value: string): boolean {
+  return value !== '' && !value.startsWith('-') && !/[\s\x00-\x1f\x7f]/.test(value)
+}
+
 export function parseConnectionInput(lang: Language, raw: unknown): ParsedConnectionInput {
   const msg = (k: ConnectionMsgKey): string => connectionMessage(lang, k)
   if (typeof raw !== 'object' || raw === null) throw new Error(msg('shape'))
@@ -92,13 +111,13 @@ export function parseConnectionInput(lang: Language, raw: unknown): ParsedConnec
   if (name === '' || name.length > 64) throw new Error(msg('name'))
 
   const host = typeof o['host'] === 'string' ? o['host'].trim() : ''
-  if (host === '' || host.length > 255) throw new Error(msg('host'))
+  if (host === '' || host.length > 255 || !isSafeSshToken(host)) throw new Error(msg('host'))
 
   const port = typeof o['port'] === 'number' ? o['port'] : Number.NaN
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(msg('port'))
 
   const user = typeof o['user'] === 'string' ? o['user'].trim() : ''
-  if (user === '' || user.length > 64) throw new Error(msg('user'))
+  if (user === '' || user.length > 64 || !isSafeSshToken(user)) throw new Error(msg('user'))
 
   const authMethod = o['authMethod']
   if (authMethod !== 'key' && authMethod !== 'password') throw new Error(msg('authMethod'))
@@ -132,6 +151,17 @@ export function parseConnectionInput(lang: Language, raw: unknown): ParsedConnec
   const id = typeof o['id'] === 'string' ? o['id'] : ''
   const createdAt = typeof o['createdAt'] === 'string' ? o['createdAt'] : ''
 
+  // v2.7.0 端口转发规则（可选）：归一化+校验（缺 id 补 uuid、重名/坏规则整组拒绝）
+  const forwards = parseForwards(o['forwards'], msg)
+
+  // v2.8.0 备选地址（可选）：归一化+校验（依序试拨的故障转移候选）
+  const alternateHosts = parseAlternateHosts(o['alternateHosts'], msg)
+
+  // v2.7.0 本地镜像开发模式（模式 L）开关：默认关闭；仅显式 true 且非纯 SSH 时保留
+  const rawLocalMirror = o['localMirrorEnabled']
+  if (rawLocalMirror !== undefined && typeof rawLocalMirror !== 'boolean') throw new Error(msg('shape'))
+  const localMirrorEnabled = kind !== 'ssh' && rawLocalMirror === true ? true : undefined
+
   return {
     record: {
       id,
@@ -147,10 +177,94 @@ export function parseConnectionInput(lang: Language, raw: unknown): ParsedConnec
       ...(lastHostKeyFingerprint !== undefined ? { lastHostKeyFingerprint } : {}),
       ...(kind === 'ssh' ? { kind } : {}),
       ...(group !== undefined ? { group } : {}),
+      ...(forwards !== undefined ? { forwards } : {}),
+      ...(alternateHosts !== undefined ? { alternateHosts } : {}),
+      ...(localMirrorEnabled === true ? { localMirrorEnabled: true } : {}),
       createdAt
     },
     plainPassword
   }
+}
+
+/**
+ * v2.7.0 端口转发规则归一化校验（parse 侧；save 侧复用同一函数）。
+ * 远端主机强制 127.0.0.1 回环白名单（决议④）；本地端口在档案内唯一（固定端口
+ * 监听，重复即 apply 冲突）；缺 id 补 uuid；空数组归一化为 undefined（不落盘）。
+ * ipc 层 ForwardsApply 单规则校验亦复用（renderer 传入的规则不可信，同口收紧）。
+ */
+export function parseForwards(
+  raw: unknown,
+  msg: (k: ConnectionMsgKey) => string
+): PortForwardRule[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) throw new Error(msg('forwardShape'))
+  if (raw.length === 0) return undefined
+  const seenIds = new Set<string>()
+  const seenLocalPorts = new Set<number>()
+  const out: PortForwardRule[] = []
+  for (const r of raw) {
+    if (typeof r !== 'object' || r === null) throw new Error(msg('forwardShape'))
+    const o = r as Record<string, unknown>
+    if (o['remoteHost'] !== '127.0.0.1') throw new Error(msg('forwardHost'))
+    const localPort = o['localPort']
+    const remotePort = o['remotePort']
+    if (
+      typeof localPort !== 'number' ||
+      !Number.isInteger(localPort) ||
+      localPort < 1 ||
+      localPort > 65535 ||
+      typeof remotePort !== 'number' ||
+      !Number.isInteger(remotePort) ||
+      remotePort < 1 ||
+      remotePort > 65535
+    ) {
+      throw new Error(msg('forwardPort'))
+    }
+    if (seenLocalPorts.has(localPort)) throw new Error(msg('forwardPort'))
+    seenLocalPorts.add(localPort)
+    if (o['enabled'] !== true && o['enabled'] !== false) throw new Error(msg('forwardShape'))
+    const name =
+      typeof o['name'] === 'string' && o['name'].trim() !== '' ? o['name'].trim().slice(0, 40) : undefined
+    const id = typeof o['id'] === 'string' && o['id'] !== '' ? o['id'] : randomUUID()
+    if (seenIds.has(id)) throw new Error(msg('forwardShape'))
+    seenIds.add(id)
+    out.push({
+      id,
+      ...(name !== undefined ? { name } : {}),
+      localPort,
+      remoteHost: '127.0.0.1',
+      remotePort,
+      enabled: o['enabled']
+    })
+  }
+  return out
+}
+
+/**
+ * v2.8.0 备选地址归一化校验（2026-12-13 用户需求：主链路不通时切 IPv6——
+ * parse 侧与 save 侧复用同一函数，照 parseForwards 先例）。元素必须是
+ * 非空 string（去空白、跳过空项、保序去重）；上限 4 条、单条 ≤255 字符
+ * （与主 host 同界）；空数组/全空归一化为 undefined（不落盘）。
+ * 注意：不在这里做「与主 host 去重」——parse 层看不到组装后的完整档案，
+ * 拨号侧 sshEndpointCandidatesOf 会做最终去重。
+ */
+export function parseAlternateHosts(
+  raw: unknown,
+  msg: (k: ConnectionMsgKey) => string
+): string[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) throw new Error(msg('shape'))
+  const out: string[] = []
+  for (const r of raw) {
+    if (typeof r !== 'string') throw new Error(msg('shape'))
+    const h = r.trim()
+    if (h === '') continue
+    if (h.length > 255 || !isSafeSshToken(h)) throw new Error(msg('host'))
+    if (!out.includes(h)) out.push(h)
+    if (out.length > 4) throw new Error(msg('shape'))
+  }
+  if (out.length === 0) return undefined
+  return out
 }
 
 /** 指纹归一：去空白；无前缀补 SHA256:（base64 大小写敏感，保留原样） */
@@ -224,6 +338,18 @@ export class ConnectionsStore {
       ...(record.kind === 'ssh' ? { kind: 'ssh' as const } : {}),
       ...(record.group !== undefined && record.group.trim() !== ''
         ? { group: record.group.trim().slice(0, 40) }
+        : {}),
+      // v2.7.0 转发规则：save 可绕过 parse 直接收 record（测试/内部路径）——同函数复验
+      ...(record.forwards !== undefined
+        ? { forwards: parseForwards(record.forwards, (k) => connectionMessage('zh', k)) }
+        : {}),
+      // v2.8.0 备选地址：同 parse 函数复验（白名单哲学——绕过 parse 的路径也归一化）
+      ...(record.alternateHosts !== undefined
+        ? { alternateHosts: parseAlternateHosts(record.alternateHosts, (k) => connectionMessage('zh', k)) }
+        : {}),
+      // v2.7.0 本地镜像开发模式（模式 L）开关：默认关闭；仅显式 true 且非纯 SSH 时落盘
+      ...(record.kind !== 'ssh' && record.localMirrorEnabled === true
+        ? { localMirrorEnabled: true }
         : {}),
       createdAt: existing?.createdAt ?? (record.createdAt !== '' ? record.createdAt : new Date().toISOString())
     }
@@ -318,6 +444,34 @@ function isValidConnection(v: unknown): v is ConnectionRecord {
     (o['lastHostKeyFingerprint'] === undefined || typeof o['lastHostKeyFingerprint'] === 'string') &&
     (o['kind'] === undefined || o['kind'] === 'dev' || o['kind'] === 'ssh') &&
     (o['group'] === undefined || typeof o['group'] === 'string') &&
+    (o['forwards'] === undefined ||
+      (Array.isArray(o['forwards']) && o['forwards'].every(isValidForward))) &&
+    (o['alternateHosts'] === undefined ||
+      (Array.isArray(o['alternateHosts']) &&
+        o['alternateHosts'].every((h) => typeof h === 'string' && h !== '') &&
+        o['alternateHosts'].length <= 4)) &&
+    (o['localMirrorEnabled'] === undefined || typeof o['localMirrorEnabled'] === 'boolean') &&
     typeof o['createdAt'] === 'string'
+  )
+}
+
+/** v2.7.0 单条转发规则结构校验（load 侧防御；remoteHost 白名单在此硬性收口） */
+function isValidForward(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null) return false
+  const o = v as Record<string, unknown>
+  return (
+    typeof o['id'] === 'string' &&
+    o['id'] !== '' &&
+    (o['name'] === undefined || typeof o['name'] === 'string') &&
+    typeof o['localPort'] === 'number' &&
+    Number.isInteger(o['localPort']) &&
+    o['localPort'] >= 1 &&
+    o['localPort'] <= 65535 &&
+    o['remoteHost'] === '127.0.0.1' &&
+    typeof o['remotePort'] === 'number' &&
+    Number.isInteger(o['remotePort']) &&
+    o['remotePort'] >= 1 &&
+    o['remotePort'] <= 65535 &&
+    (o['enabled'] === true || o['enabled'] === false)
   )
 }

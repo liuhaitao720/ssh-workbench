@@ -23,6 +23,10 @@ export type ConnectionErrorKind =
   /** safeStorage 密文解不开（1.4=A：凭据损坏 → 要求重输） */
   | 'credentialCorrupt'
   | 'unavailable'
+  /** v2.7.0 端口转发远端目标不在回环白名单（决议④：仅 127.0.0.1，防跳板） */
+  | 'forwardForbidden'
+  /** v2.7.0 端口转发本地端口被占用（固定端口规则 apply 失败） */
+  | 'forwardPortBusy'
 
 export interface ConnectionErrorOptions {
   /** hostKeyConfirm/hostKeyChanged 携带本次 host key 指纹（公开值，可展示/入日志） */
@@ -50,7 +54,15 @@ const LOCAL_MESSAGES: Record<
     zh: '凭据解密失败（系统密钥串变更或文件损坏），请重新输入密码',
     en: 'Failed to decrypt stored credential (keychain changed or file corrupted); re-enter the password'
   },
-  unavailable: { zh: '连接不可用', en: 'Connection unavailable' }
+  unavailable: { zh: '连接不可用', en: 'Connection unavailable' },
+  forwardForbidden: {
+    zh: '端口转发仅允许远端 127.0.0.1（回环白名单，防止触达远端局域网其他主机）',
+    en: 'Port forwarding only allows remote 127.0.0.1 (loopback whitelist; prevents reaching other hosts on the remote LAN)'
+  },
+  forwardPortBusy: {
+    zh: '本地端口已被占用',
+    en: 'Local port already in use'
+  }
 }
 
 const I18N_KEYS = {

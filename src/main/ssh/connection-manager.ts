@@ -1,6 +1,8 @@
 import type {
   ConnectionRuntimeState,
   ConnectionStateChangedEvent,
+  PortForwardRule,
+  PortForwardStatus,
   RemoteServerLogEvent
 } from '../../shared/types'
 
@@ -154,6 +156,25 @@ export interface ConnectionManager {
    * 可选能力（Real 实现；Stub/旧测试替身不提供——调用方 guard）。
    */
   shell?(connectionId: string): Promise<SshShellSession>
+  /**
+   * v2.7.0 端口转发面板（§9.1；可选能力，同 shell? 先例——调用方 guard）：
+   * 应用一条档案级转发规则——本地 127.0.0.1:rule.localPort 固定端口监听，
+   * 经 SSH 通道转发到远端 rule.remoteHost:rule.remotePort（remoteHost 代码
+   * 强制 127.0.0.1 回环白名单，决议④）。同 rule.id 重复应用=幂等（返回既有
+   * 本地端口）。连接未建立时懒连接（2.5=a）。返回实际本地端口。
+   */
+  applyPortForward?(connectionId: string, rule: PortForwardRule): Promise<number>
+  /** v2.7.0 移除规则监听（幂等；档案存储侧删除由 ConnectionsSave 负责，此为运行时面） */
+  removePortForward?(connectionId: string, ruleId: string): Promise<void>
+  /** v2.7.0 当前规则监听清单（面板实时状态；offline 连接返回已注册但 active=false） */
+  listPortForwards?(connectionId: string): Promise<PortForwardStatus[]>
+  /**
+   * v2.8.0 故障转移后实际生效的拨号地址（2026-12-13 用户需求：主链路不通时
+   * 切 IPv6——镜像 GIT_SSH_COMMAND 以此为 HostName 透明改拨，origin URL 保持
+   * 主地址不动）。未故障转移/连接未建立 → undefined（=主地址语义）。
+   * 可选能力（Real 实现；Stub/旧测试替身不提供——调用方 guard）。
+   */
+  getActiveHost?(connectionId: string): string | undefined
   /**
    * 连接状态订阅（disposer 模式）。ConnectionStateChanged 的唯一产生者=S2
    * （A2 权属定案），经 S1 的 ipc.ts broadcastConnectionState 挂钩广播。

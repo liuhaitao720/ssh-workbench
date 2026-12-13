@@ -11,6 +11,7 @@ import type { ConnectionTestResult,
   ConnectionStateChangedEvent,
   CreateTaskOptions,
   CWBApi,
+  ForwardsChangedEvent,
   HandoffSuggestEvent,
   NotifyConfig,
   NotifyEventFlags,
@@ -23,6 +24,7 @@ import type { ConnectionTestResult,
   RemoteProxyConfig,
   RemoteServerLogEvent,
   ReviewHintEvent,
+  PortForwardStatus,
   SkillInfo,
   SshClosedEvent,
   TermLocalDataEvent,
@@ -49,6 +51,8 @@ export function makeProject(p: Partial<ProjectRecord> = {}): ProjectRecord {
     isGit: p.isGit ?? true,
     // S6（7.1）：远程项目归属连接档案 id——显式传入才落键（本地项目保持无键）
     ...(p.connectionId ? { connectionId: p.connectionId } : {}),
+    // v2.8 模式 L：本地镜像目录——显式传入才落键
+    ...(p.mirrorDir !== undefined ? { mirrorDir: p.mirrorDir } : {}),
     createdAt: p.createdAt ?? now
   }
 }
@@ -74,6 +78,9 @@ export function makeConnection(c: Partial<ConnectionRecord> = {}): ConnectionRec
       : {}),
     ...(c.lastHostKeyFingerprint !== undefined
       ? { lastHostKeyFingerprint: c.lastHostKeyFingerprint }
+      : {}),
+    ...(c.localMirrorEnabled !== undefined
+      ? { localMirrorEnabled: c.localMirrorEnabled }
       : {}),
     createdAt: c.createdAt ?? now
   }
@@ -108,7 +115,9 @@ export function makeTask(t: Partial<TaskRecord> = {}): TaskRecord {
     // v2.6 预置（Partial 里给什么带什么——undefined 不落键）
     ...(t.presetId !== undefined && t.presetId !== '' ? { presetId: t.presetId } : {}),
     ...(t.permissionMode !== undefined ? { permissionMode: t.permissionMode } : {}),
-    ...(t.contextWindowTokens !== undefined ? { contextWindowTokens: t.contextWindowTokens } : {})
+    ...(t.contextWindowTokens !== undefined ? { contextWindowTokens: t.contextWindowTokens } : {}),
+    // v2.8 任务级开发模式（模式 R 显式标记——undefined=模式 L 缺省）
+    ...(t.routeMode !== undefined ? { routeMode: t.routeMode } : {})
   }
 }
 
@@ -182,6 +191,10 @@ export type CwbApiMock = Omit<CWBApi, 'addProject' | 'testConnection'> & {
   connectionStateDisposer: ReturnType<typeof vi.fn>
   /** onRemoteServerLog 返回的退订函数（S6） */
   remoteServerLogDisposer: ReturnType<typeof vi.fn>
+  /** v2.7.0 捕获的 onForwardsChanged 回调（端口转发清单变化；状态条注入用） */
+  forwardsChangedCallbacks: Array<(e: ForwardsChangedEvent) => void>
+  /** onForwardsChanged 返回的退订函数 */
+  forwardsChangedDisposer: ReturnType<typeof vi.fn>
 }
 
 /** 安装 window.cwb 全量 mock，返回带回调捕获与退订句柄的 mock。
@@ -238,6 +251,9 @@ export function installCwbMock(
   const notifyFailedDisposer = vi.fn()
   const connectionStateDisposer = vi.fn()
   const remoteServerLogDisposer = vi.fn()
+  // v2.7.0 端口转发：每次安装新建（照 attentionCallbacks 先例，用例间不串台）
+  const forwardsChangedCallbacks: Array<(e: ForwardsChangedEvent) => void> = []
+  const forwardsChangedDisposer = vi.fn()
 
   const api: CwbApiMock = {
     // v1.3：CWBApi 新增 platform——mock 钉死 'win32'（组件按平台分支的行为在
@@ -264,6 +280,8 @@ export function installCwbMock(
     cliOutputDisposer,
     connectionStateDisposer,
     remoteServerLogDisposer,
+    forwardsChangedCallbacks,
+    forwardsChangedDisposer,
     listProjects: vi.fn(async () => projects),
     // S6：第二可选参 connectionId——远程项目注册（返回记录带 connectionId/isGit 检测）
     addProject: vi.fn(async (dir: string, connectionId?: string) => {
@@ -274,6 +292,24 @@ export function installCwbMock(
     }),
     removeProject: vi.fn(async (_id: string) => {}),
     renameProject: vi.fn(async (id: string, name: string) => makeProject({ id, name })),
+    // v2.8 模式 L：镜像桥三动作（测试默认 create 返回带 mirrorDir 的记录；sync/push 成功码）
+    createProjectMirror: vi.fn(async (id: string) =>
+      makeProject({ id, mirrorDir: 'D:\\WorkWithAI\\mirrors\\demo' })
+    ),
+    syncProjectMirror: vi.fn(async () => ({ code: 0, output: '' })),
+    pushProjectMirror: vi.fn(async () => ({ code: 0, output: '' })),
+    // v2.8 镜像状态检测（§14 胶囊）：默认对齐态；用例按需 mockResolvedValueOnce 覆写
+    projectMirrorStatus: vi.fn(async (_id: string) => ({
+      status: {
+        branch: 'master',
+        dirtyCount: 0,
+        ahead: 0,
+        behind: 0,
+        newBranch: false,
+        offline: false
+      },
+      remoteBranch: 'master'
+    })),
     listTasks: vi.fn(async () => tasks),
     createTask: vi.fn(async (projectId: string, name: string, o: CreateTaskOptions) =>
       makeTask({
@@ -512,6 +548,16 @@ export function installCwbMock(
       running: false,
       stats: { total: 0, active: 0, direct: 0, viaProxy: 0 }
     })),
+    // v2.7.0 端口转发面板（§9.1）：缺省空清单/静默成功（状态条与编辑器按用例覆写）
+    listPortForwards: vi.fn(async (_connectionId: string): Promise<PortForwardStatus[]> => []),
+    applyPortForward: vi.fn(
+      async (_connectionId: string, rule: { localPort: number }) => rule.localPort
+    ),
+    removePortForward: vi.fn(async (_connectionId: string, _ruleId: string) => {}),
+    onForwardsChanged: vi.fn((cb: (e: ForwardsChangedEvent) => void) => {
+      forwardsChangedCallbacks.push(cb)
+      return forwardsChangedDisposer
+    }),
     copyProvider: vi.fn(
       async (
         _source: { kind: 'local' } | { kind: 'remote'; id: string },

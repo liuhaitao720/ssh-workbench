@@ -15,7 +15,7 @@ import { SshConsoleView } from './SshConsoleView'
 import { LocalTerminal } from './LocalTerminal'
 import { TaskTermStrip } from './TaskTermStrip'
 import type { EffectiveTheme } from '../theme'
-import { connectionStateOfTask, isTaskInputFrozen, subscribeTaskData, useAppStore } from '../store'
+import { connectionIdOfTask, connectionStateOfTask, isTaskInputFrozen, subscribeTaskData, useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { dispatchTerminalShortcut } from '../shortcuts'
 import { inTabStripNavigation } from '../hooks/tab-strip-nav'
@@ -193,7 +193,8 @@ function TerminalView({ task, active }: { task: TaskRecord; active: boolean }) {
   const hostRef = useRef<HTMLDivElement>(null)
   // S6 5.3/5.5：任务归属连接的运行时状态（本地任务=undefined 恒不冻结）
   const connEntry = useAppStore((s) => connectionStateOfTask(s, task))
-  const connId = useAppStore((s) => s.projects.find((p) => p.id === task.projectId)?.connectionId)
+  // v2.8 模式 L：任务实际路由连接（模式 L 任务=undefined——断连重连按钮不出现）
+  const connId = useAppStore((s) => connectionIdOfTask(s, task))
   const connectFlow = useAppStore((s) => s.connectFlow)
   const frozen = connEntry !== undefined && connEntry.state !== 'connected'
   // v1.0.4 右键菜单：光标锚点 + 打开时刻的选中快照；nullBtnRef 永空（占位满足
@@ -822,8 +823,12 @@ export function TerminalPanel() {
 
   // 第 2 步 W4（确认单 3.1 任务面 / 4.1–4.4）：任务终端上下文条（cwd + 模型 + 占用）
   const activeTask = tasks.find((t) => t.id === activeTaskId)
+  // v2.8 模式 L：用量通道按任务实际路由判（connectionIdOfTask）——镜像项目默认
+  // 模式 L 任务在本机跑，用量走本机 jsonl 轮询；误按项目 connectionId 判会去读
+  // VM jsonl（用户实测：模式 L 任务用量胶囊显示不正确）
+  const connections = useAppStore((s) => s.connections)
   const activeTaskRemote =
-    activeTask !== undefined && projects.find((p) => p.id === activeTask.projectId)?.connectionId !== undefined
+    activeTask !== undefined && connectionIdOfTask({ projects, connections }, activeTask) !== undefined
 
   return (
     <div className="terminal-panel">

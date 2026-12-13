@@ -15,6 +15,7 @@ import type {
   DiffFileDetail,
   DiffFileEntry,
   HandoffSuggestEvent,
+  MirrorStatusResult,
   ProjectRecord,
   ProviderRegistryState,
   PtyDataEvent,
@@ -192,15 +193,54 @@ export function clampSidebarWidth(px: number): number {
   return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(px)))
 }
 
+/** 连接是否开启本地镜像开发模式（模式 L；默认关闭） */
+export function isLocalMirrorEnabled(
+  connections: readonly ConnectionRecord[],
+  connectionId: string | undefined
+): boolean {
+  if (connectionId === undefined || connectionId === '') return false
+  const c = connections.find((x) => x.id === connectionId)
+  return c !== undefined && c.kind !== 'ssh' && c.localMirrorEnabled === true
+}
+
+/** 项目生效的本地镜像目录（连接已开启模式 L 且项目已建镜像） */
+export function activeMirrorDirOf(
+  connections: readonly ConnectionRecord[],
+  project: Pick<ProjectRecord, 'connectionId' | 'mirrorDir'> | undefined
+): string | undefined {
+  if (project === undefined || project.mirrorDir === undefined || project.mirrorDir === '') {
+    return undefined
+  }
+  return isLocalMirrorEnabled(connections, project.connectionId) ? project.mirrorDir : undefined
+}
+
+/**
+ * 任务实际路由的连接 id（v2.8 模式 L；与主进程 ipc.connectionIdOfTask 同名同义——
+ * renderer 侧的「任务在远端跑吗」唯一判点）：本地项目，或连接已开启模式 L 的镜像项目
+ * 默认模式 L（agent 在本机跑）→ undefined；镜像项目任务显式 routeMode='remote'（模式 R）、
+ * 连接未开启模式 L 或普通远程项目 → connectionId。
+ */
+export function connectionIdOfTask(
+  s: Pick<AppState, 'projects' | 'connections'>,
+  task: Pick<TaskRecord, 'projectId' | 'routeMode'>
+): string | undefined {
+  const p = s.projects.find((x) => x.id === task.projectId)
+  if (p === undefined || p.connectionId === undefined || p.connectionId === '') return undefined
+  if (activeMirrorDirOf(s.connections, p) !== undefined && task.routeMode !== 'remote') {
+    return undefined
+  }
+  return p.connectionId
+}
+
 /**
  * 任务归属连接的运行时状态（本地任务=undefined）。
  * TaskStatusDot 连接态着色叠加（5.5）/ TerminalPanel 断连冻结层（5.3）共用。
  */
 export function connectionStateOfTask(
-  s: Pick<AppState, 'projects' | 'connectionStates'>,
-  task: Pick<TaskRecord, 'projectId'>
+  s: Pick<AppState, 'projects' | 'connections' | 'connectionStates'>,
+  task: Pick<TaskRecord, 'projectId' | 'routeMode'>
 ): ConnectionStateEntry | undefined {
-  const connId = s.projects.find((p) => p.id === task.projectId)?.connectionId
+  const connId = connectionIdOfTask(s, task)
   return connId !== undefined ? s.connectionStates[connId] : undefined
 }
 
@@ -778,6 +818,25 @@ interface AppState {
   openProjectFlow: () => Promise<void>
   removeProjectFlow: (id: string) => Promise<void>
   renameProjectFlow: (id: string, name: string) => Promise<void>
+
+  // ── v2.8 模式 L（设计_异地开发调试部署方案 §14，决议⑦⑧）：远程项目本地 git 镜像桥 ──
+  /** 镜像动作失败浮出（projectId 定位 + main 侧 i18n 文案/git 输出；ConnectErrorToast 同款） */
+  mirrorError: { projectId: string; message: string } | null
+  dismissMirrorError: () => void
+  /** 创建本地镜像（幂等——已建直接返回记录；失败浮出） */
+  createMirrorFlow: (id: string) => Promise<void>
+  /** 镜像同步 pull --rebase（git 非零退出不抛——main 原样返回，此处非零浮出） */
+  syncMirrorFlow: (id: string) => Promise<void>
+  /** 镜像推送 push origin HEAD（同上；home 仓脏工作区拒收即用户可见） */
+  pushMirrorFlow: (id: string) => Promise<void>
+  /**
+   * v2.8 镜像同步状态表（§14 胶囊数据源；projectId → 最近一次检测结果）。
+   * 检测时机：胶囊挂载懒检一次 + 手动刷新 + sync/push 成功后自动重检；不轮询
+   * （fetch 是网络动作，状态只在动作沿变化）。检测中/失败该键缺省。
+   */
+  mirrorStatusMap: Record<string, MirrorStatusResult>
+  /** 拉取一次镜像状态并落表（失败静默——胶囊保持缺省，错误经 mirrorError 面才浮出） */
+  checkMirrorStatusFlow: (id: string) => Promise<void>
 
   createTaskFlow: (projectId: string, name: string, opts: CreateTaskOptions) => Promise<void>
   /** v2.2.2 opts.quiet=关任务窗口引发的停止——不推「已停止」到手机 */
@@ -1405,7 +1464,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   openReview: async (projectId, cwd) => {
     const project = get().projects.find((p) => p.id === projectId)
     if (project === undefined) return
-    const target = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : project.dir
+    const defaultDir = activeMirrorDirOf(get().connections, project) ?? project.dir
+    const target = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : defaultDir
     const cur = get().reviewState
     // 同目标幂等激活（不清状态——滚动位置/选中文件在组件里原样）
     if (cur !== null && cur.projectId === projectId && cur.cwd === target) {
@@ -2110,6 +2170,87 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
+  // ── v2.8 模式 L（§14）：镜像桥三动作。create 幂等（已建即记录回填）；sync/push 的
+  // git 非零退出不走 reject（main 侧原样返回 code+output 供就地展示），此处非零即浮出
+  // 镜像错误 toast（连接失败 toast 同款交互——此前「点了没反应」教训的沿用）
+  createMirrorFlow: async (id) => {
+    try {
+      const project = await window.cwb.createProjectMirror(id)
+      // 同步主进程 markProjectTasksRemote 语义：建镜像前已存在的远端任务保持 routeMode='remote'
+      set((s) => ({
+        projects: s.projects.map((p) => (p.id === id ? project : p)),
+        tasks: s.tasks.map((t) =>
+          t.projectId === id && t.routeMode === undefined ? { ...t, routeMode: 'remote' as const } : t
+        )
+      }))
+    } catch (err) {
+      console.error('[cwb] createProjectMirror failed:', err)
+      set({
+        mirrorError: { projectId: id, message: err instanceof Error ? err.message : String(err) }
+      })
+    }
+  },
+
+  syncMirrorFlow: async (id) => {
+    try {
+      const result = await window.cwb.syncProjectMirror(id)
+      if (result.code !== 0) set({ mirrorError: { projectId: id, message: result.output } })
+      else void get().checkMirrorStatusFlow(id) // 成功沿自动重检（§14 胶囊刷新策略）
+    } catch (err) {
+      console.error('[cwb] syncProjectMirror failed:', err)
+      set({
+        mirrorError: { projectId: id, message: err instanceof Error ? err.message : String(err) }
+      })
+    }
+  },
+
+  pushMirrorFlow: async (id) => {
+    try {
+      const result = await window.cwb.pushProjectMirror(id)
+      if (result.code !== 0) set({ mirrorError: { projectId: id, message: result.output } })
+      else void get().checkMirrorStatusFlow(id)
+    } catch (err) {
+      console.error('[cwb] pushProjectMirror failed:', err)
+      set({
+        mirrorError: { projectId: id, message: err instanceof Error ? err.message : String(err) }
+      })
+    }
+  },
+
+  // 状态检测：失败落 offline 降级态（避免首次失败胶囊永久停在「检测中…」或保留过期旧态），
+  // 诊断信息就地展示于浮窗，不弹全局 toast 打断用户
+  checkMirrorStatusFlow: async (id) => {
+    try {
+      const result = await window.cwb.projectMirrorStatus(id)
+      set((s) => ({ mirrorStatusMap: { ...s.mirrorStatusMap, [id]: result } }))
+    } catch (err) {
+      console.error('[cwb] projectMirrorStatus failed:', err)
+      const message = err instanceof Error ? err.message : String(err)
+      set((s) => {
+        const prev = s.mirrorStatusMap[id]
+        return {
+          mirrorStatusMap: {
+            ...s.mirrorStatusMap,
+            [id]: {
+              status: {
+                branch: prev?.status.branch ?? '—',
+                dirtyCount: prev?.status.dirtyCount ?? 0,
+                ahead: null,
+                behind: null,
+                newBranch: false,
+                offline: true,
+                message
+              },
+              ...(prev?.remoteBranch !== undefined ? { remoteBranch: prev.remoteBranch } : {})
+            }
+          }
+        }
+      })
+    }
+  },
+
+  dismissMirrorError: () => set({ mirrorError: null }),
+
   createTaskFlow: async (projectId, name, opts) => {
     let task: TaskRecord
     try {
@@ -2246,6 +2387,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   pendingHostKeyConfirm: null,
   connectionSaveError: '',
   connectError: null,
+  mirrorError: null, // v2.8 模式 L：镜像动作失败浮出（dismissMirrorError 清除）
+  mirrorStatusMap: {}, // v2.8 模式 L：镜像同步状态（checkMirrorStatusFlow 懒检落表）
   settingsOpenSection: 'general',
   settingsScope: 'local',
   settingsEditConnectionId: null,

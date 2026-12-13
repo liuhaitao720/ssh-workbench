@@ -49,6 +49,24 @@ export class TaskStore {
   }
 
   /**
+   * v2.8 模式 L：为远程项目创建本地镜像时，将建镜像前已存在的存量远端任务
+   * 显式标记为 routeMode='remote'，避免 connectionIdOfTask 将其误判为本机模式 L。
+   */
+  markProjectTasksRemote(projectId: string): TaskRecord[] {
+    const all = this.load()
+    let changed = false
+    for (let i = 0; i < all.length; i++) {
+      const t = all[i]!
+      if (t.projectId === projectId && t.routeMode === undefined) {
+        all[i] = { ...t, routeMode: 'remote' }
+        changed = true
+      }
+    }
+    if (changed) this.save(all)
+    return all.filter((t) => t.projectId === projectId)
+  }
+
+  /**
    * 应用启动归一：running → stopped（重启后本地 PTY 已死）。
    * S4 分流（M11）：isRemote 返回 true 的任务（远程项目——project.connectionId
    * 非空）**不归一**——远端 PTY 由 cwb-server 保活（5.9=b），保持 running 语义，

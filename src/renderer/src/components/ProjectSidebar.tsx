@@ -9,6 +9,7 @@ import type {
 } from '../../../shared/types'
 import {
   SIDEBAR_WIDTH_DEFAULT,
+  activeMirrorDirOf,
   clampSidebarWidth,
   normalizeSidebarScope,
   useAppStore
@@ -631,7 +632,12 @@ function NewTaskDialog({
 }) {
   const createTaskFlow = useAppStore((s) => s.createTaskFlow)
   const openSettings = useAppStore((s) => s.openSettings)
+  const connections = useAppStore((s) => s.connections)
   const t = useI18n()
+  // v2.8 模式 L（§14，决议⑦）：仅连接开启模式 L 且已建镜像时默认本机 agent；
+  // 任务级可选模式 R（远端主机就地 agent）
+  const isMirror = activeMirrorDirOf(connections, project) !== undefined
+  const [devMode, setDevMode] = useState<'local' | 'remote'>('local')
   const [name, setName] = useState('')
   /** 预置档案（null=加载中）；远程项目读 VM ~/.cwb/presets.json */
   const [presets, setPresets] = useState<PresetAgentConfig[] | null>(null)
@@ -654,8 +660,15 @@ function NewTaskDialog({
 
   useEffect(() => {
     let alive = true
+    // 切换 devMode/连接作用域时先清空上一 scope 的预置，防止异步加载窗口内把旧 scope presetId 带入新任务
+    setPresets(null)
+    setPresetId('')
+    setModel('')
+    setPerm('default')
+    // 预置作用域跟随模式：模式 L（镜像+本机）→ undefined 读本机；模式 R → 远端清单
+    const scope = isMirror && devMode === 'local' ? undefined : project.connectionId
     window.cwb
-      .listPresets(project.connectionId)
+      .listPresets(scope)
       .then((s) => {
         if (!alive) return
         setPresets(s.presets)
@@ -672,7 +685,7 @@ function NewTaskDialog({
     return () => {
       alive = false
     }
-  }, [project.connectionId])
+  }, [isMirror, devMode, project.connectionId])
 
   const selPreset = presets?.find((p) => p.id === presetId)
   const enabledModels =
@@ -692,19 +705,23 @@ function NewTaskDialog({
     persistDefaultIsolation(iso) // 记住用户点过的选项（下次段选高亮）
     onClose()
     onCreated?.()
+    // v2.8 任务级模式：镜像项目 + 模式 R → routeMode:'remote'（路由侧 connectionIdOfTask 同判）
+    const route = isMirror && devMode === 'remote' ? { routeMode: 'remote' as const } : {}
     if (selPreset !== undefined) {
       void createTaskFlow(project.id, trimmed, {
         isolation: iso,
         presetId: selPreset.id,
         permissionMode: perm,
-        ...(model !== '' ? { model } : {})
+        ...(model !== '' ? { model } : {}),
+        ...route
       })
     } else {
       // 回退态：缺省 claude 不入参（旧调用面逐字节不变）
       void createTaskFlow(project.id, trimmed, {
         isolation: iso,
         ...(agentId === 'claude' ? {} : { agentId }),
-        ...(skipPerms ? { skipPermissions: true } : {})
+        ...(skipPerms ? { skipPermissions: true } : {}),
+        ...route
       })
     }
   }
@@ -742,6 +759,35 @@ function NewTaskDialog({
     >
       <div className="dialog" role="dialog" aria-label={t('newTask.aria')}>
         <p className="dialog-title">{t('newTask.title', { project: project.name })}</p>
+        {/* v2.8 任务级开发模式段选（仅镜像项目；默认模式 L 本机镜像） */}
+        {isMirror && (
+          <div className="nt-iso-block">
+            <p className="nt-iso-label">{t('newTask.modeLabel')}</p>
+            <div className="nt-iso-seg" role="radiogroup" aria-label={t('newTask.modeLabel')} data-testid="nt-mode-seg">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={devMode === 'local'}
+                className={devMode === 'local' ? 'btn on' : 'btn'}
+                onClick={() => setDevMode('local')}
+              >
+                {t('newTask.modeLocal')}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={devMode === 'remote'}
+                className={devMode === 'remote' ? 'btn on' : 'btn'}
+                onClick={() => setDevMode('remote')}
+              >
+                {t('newTask.modeRemote')}
+              </button>
+            </div>
+            <p className="dialog-hint">
+              {devMode === 'local' ? t('newTask.mirrorHint') : t('newTask.mirrorRemoteHint')}
+            </p>
+          </div>
+        )}
         <input
           className="new-task-input"
           autoFocus
@@ -759,7 +805,11 @@ function NewTaskDialog({
             <AgentPick
               value={agentId}
               onChange={setAgentId}
-              remote={project.connectionId !== undefined && project.connectionId !== ''}
+              remote={
+                (isMirror ? devMode === 'remote' : true) &&
+                project.connectionId !== undefined &&
+                project.connectionId !== ''
+              }
             />
             {agentId === 'agy' && <p className="dialog-hint">{t('newTask.agyHint')}</p>}
             <label className="dialog-check dialog-check-danger" title={t('sidebar.skipPermsTitle')}>

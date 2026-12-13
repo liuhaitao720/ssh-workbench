@@ -2,7 +2,7 @@ import './test-setup'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App } from './App'
-import { installCwbMock, makeProject, makeTask } from './test-helpers'
+import { installCwbMock, makeConnection, makeProject, makeTask } from './test-helpers'
 import { useAppStore } from './store'
 import type { GitRepoStatus } from '../../shared/types'
 
@@ -286,5 +286,35 @@ describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
       useAppStore.getState().openGitPanel('p-nic')
     })
     expect(await screen.findByTestId('git-no-repos')).toBeDefined()
+  })
+
+  it('v2.8 模式 L：镜像项目工作台=本地镜像仓——仓库清单不走 gitListRepos，gitStatus 显式带镜像 dir', async () => {
+    const mirrorProj = makeProject({
+      id: 'p-mir',
+      name: 'MirrorRepo',
+      dir: '/srv/stock/mirror-proj',
+      connectionId: 'conn-1',
+      mirrorDir: 'D:\\WorkWithAI\\mirrors\\mirror-proj',
+      isGit: true
+    })
+    const api = installCwbMock({
+      projects: [mirrorProj],
+      connections: [makeConnection({ id: 'conn-1', localMirrorEnabled: true })]
+    })
+    vi.mocked(api.gitStatus).mockResolvedValue({ ok: true, status: statusFixture() })
+    vi.mocked(api.gitLog).mockResolvedValue({ ok: true, commits: COMMITS })
+
+    render(<App />)
+    await act(async () => {
+      useAppStore.getState().openGitPanel('p-mir')
+    })
+
+    // 镜像项目 isGit → 仓库清单直接本地镜像仓（不远端扫描）；repoDir ≠ project.dir
+    // → gitStatus/gitLog 显式带镜像 dir（main 侧 gitRunnerFor 镜像分支据此走本地 runner）
+    await waitFor(() => expect(api.gitStatus).toHaveBeenCalledWith('p-mir', 'D:\\WorkWithAI\\mirrors\\mirror-proj'))
+    await waitFor(() =>
+      expect(api.gitLog).toHaveBeenCalledWith('p-mir', undefined, undefined, 'D:\\WorkWithAI\\mirrors\\mirror-proj')
+    )
+    expect(api.gitListRepos).not.toHaveBeenCalled()
   })
 })

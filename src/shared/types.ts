@@ -21,8 +21,53 @@ export interface ProjectRecord {
    * AppContext.pty 到本地/远程 backend。
    */
   connectionId?: string
+  /**
+   * v2.8 模式 L（设计_异地开发调试部署方案 §14，决议⑦）：本地 git 镜像目录绝对路径
+   * （仅远程项目可有）。非空 ⇒ 该项目任务全链路走本地（cwd=镜像目录、本机 agent CLI、
+   * 本机预置/provider 注入）——远程 agent 通道对本项目任务关闭（决议⑧）；
+   * 路由侧 connectionIdOfTask 对镜像项目返回 undefined（与本地项目同轨）。
+   * undefined=未建镜像，任务照旧走远程 agent。
+   */
+  mirrorDir?: string
   /** ISO 8601 */
   createdAt: string
+}
+
+/** v2.8 模式 L 镜像 git 动作结果（sync/push；失败也带输出尾部供 renderer 展示） */
+export interface MirrorOpResult {
+  /** git 退出码（0=成功） */
+  code: number
+  /** stdout+stderr 合并尾部（≤4000 字符——面板流式回显属 L2，此处动作反馈用） */
+  output: string
+}
+
+/**
+ * v2.8 模式 L 镜像同步状态（设计 §14 胶囊数据源；mirrorStatus 产出）。
+ * 分层取数：branch/dirtyCount 零网络（随时可给）；ahead/behind 需 fetch origin
+ * （网络/认证失败 → offline=true，此时两值 stale 不可信——UI 按离线态展示）。
+ */
+export interface MirrorSyncStatus {
+  /** 镜像当前检出分支（rev-parse --abbrev-ref HEAD） */
+  branch: string
+  /** 镜像未提交改动数（status --porcelain 行数，含未跟踪） */
+  dirtyCount: number
+  /** 本地领先 origin/<branch> 的提交数（待推送）；null=远端无同名分支（配 newBranch） */
+  ahead: number | null
+  /** 本地落后 origin/<branch> 的提交数（待拉取）；null 同上 */
+  behind: number | null
+  /** 当前分支尚未推送到远端（无 origin/<branch> 跟踪引用） */
+  newBranch: boolean
+  /** fetch origin 失败（断网/认证/远端不可达）——ahead/behind 不可信，照旧带上旧值 */
+  offline: boolean
+  /** offline 时的诊断尾部（git stderr 摘要） */
+  message?: string
+}
+
+/** ProjectsMirrorStatus 返回：镜像状态 + 远端检出分支（best-effort，失败缺省） */
+export interface MirrorStatusResult {
+  status: MirrorSyncStatus
+  /** home 机该仓当前检出分支（ssh exec 探测；连接不可用/探测失败时缺省） */
+  remoteBranch?: string
 }
 
 /** 任务记录【S2 task-store 写 / S3 任务列表读】 */
@@ -81,6 +126,13 @@ export interface TaskRecord {
    * 以支撑用量观测、Token 治理、R1 冷回放防护与 handoff.md 交接。
    */
   externalSessionId?: string
+  /**
+   * v2.8 任务级开发模式（设计_异地开发调试部署方案 §14；仅镜像项目任务会落此键）：
+   * 'remote' = 模式 R（agent 在远端主机就地跑，cwd=远端项目目录）——显式覆盖镜像的
+   * 本地默认；undefined = 模式 L（agent 在本机镜像目录跑）。路由侧 connectionIdOfTask
+   * 按此判（PTY/hooks/stop/resume 同源）；创建后不可改（改=另建任务）。
+   */
+  routeMode?: 'remote'
   /**
    * 任务状态（v0.3.2 三态跟踪）：
    * - running：PTY 运行中（UI 绿点+脉冲动画+运行时长）
@@ -726,6 +778,68 @@ export interface ConnectionRecord {
    * 空/缺省=「未分组」）。仅影响展示收纳，不参与任何连接逻辑。
    */
   group?: string
+  /**
+   * v2.7.0 档案级端口转发规则（§9.1 面板；随连接建立自动恢复启用规则）。
+   * 存储三处防线同构：parseConnectionInput 归一化 → save 白名单 → isValidConnection
+   * 结构校验（脏条目整档丢弃，与既有字段同一防御哲学）。remoteHost 代码强制
+   * 127.0.0.1 回环白名单（决议④——面板不得成为触达远端局域网其他主机的跳板）。
+   */
+  forwards?: PortForwardRule[]
+  /**
+   * v2.8.0 备选地址（2026-12-13 用户需求：Tailscale 主链路不通时切 IPv6——
+   * 一条 SSH 档案包含多个连接参数，拨号依序尝试，代码镜像不得因换端点重建）。
+   * 候选顺序 = [host, ...alternateHosts]；RealConnectionManager.runEstablish
+   * 逐个试拨，赢者记 entry.activeHost（getActiveHost 通道供镜像 GIT_SSH_COMMAND
+   * 以 HostKeyAlias+HostName 透明改拨，origin URL 保持烧死主地址——known_hosts
+   * 身份稳定、镜像永不重克隆）。host key 校验始终用主地址锁定的指纹（同一主机
+   * 多网络接口 = 同一 sshd 密钥，天然一致）；TOFU 类致命错误不触发故障转移。
+   */
+  alternateHosts?: string[]
+  /**
+   * v2.7.0 本地镜像开发模式（模式 L）开关：默认关闭（缺省/false）。
+   * 仅当显式为 true 时，该连接下的远程项目才启用本地镜像桥（创建/同步/推送镜像、
+   * 新建任务选「本机镜像」、终端 Git 指挥浮窗、Git 工作台走本地镜像仓）；
+   * 关闭时保持传统远端开发（模式 R），备选地址与端口转发不受影响。
+   */
+  localMirrorEnabled?: boolean
+}
+
+/**
+ * v2.7.0 端口转发规则（正向 L：本地 127.0.0.1:localPort → SSH 通道 → 远端
+ * remoteHost:remotePort）。v1 面板范围仅正向（调试场景：debugpy/JDWP/DB/web）；
+ * 反向 R 沿用既有 forwardIn（hooks 上报，内存态）不在持久化范围。
+ */
+export interface PortForwardRule {
+  /** uuid（规则身份；main 侧跟踪监听与去重、重连对账均以此为键） */
+  id: string
+  /** 显示名（可选；≤40 字符，空=UI 展示端口对） */
+  name?: string
+  /** 本地监听端口（固定端口——面板规则的价值即稳定供 IDE/调试器连接；1-65535） */
+  localPort: number
+  /** 远端目标主机——仅允许 '127.0.0.1'（决议④回环白名单，manager 侧代码强制拒绝） */
+  remoteHost: string
+  /** 远端目标端口（1-65535） */
+  remotePort: number
+  /** 启停（停用规则随档案持久化但不建立监听） */
+  enabled: boolean
+}
+
+/** v2.7.0 活动转发状态（面板实时列表；listPortForwards 输出） */
+export interface PortForwardStatus {
+  /** 对应 PortForwardRule.id */
+  ruleId: string
+  /** 本地监听端口（=规则 localPort） */
+  localPort: number
+  remoteHost: string
+  remotePort: number
+  /** SSH 通道可用（connected）；reconnecting/offline 期间监听保留但通道不可用 */
+  active: boolean
+}
+
+/** v2.7.0 转发清单变化事件（cwb:event:forwards-changed；apply/remove/自动恢复后广播） */
+export interface ForwardsChangedEvent {
+  connectionId: string
+  forwards: PortForwardStatus[]
 }
 
 /**
@@ -953,6 +1067,12 @@ export interface CreateTaskOptions {
   model?: string
   /** v1.4 任务模型模式：'auto'=CLI 自主选择（不注入 ANTHROPIC_MODEL） */
   modelMode?: 'auto'
+  /**
+   * v2.8 任务级开发模式（仅镜像项目有意义）：'remote' = 模式 R（agent 在远端主机
+   * 就地跑，cwd=远端项目目录、预置/provider 走远端链）；缺省 = 模式 L（本机镜像）。
+   * 非镜像项目忽略此参。
+   */
+  routeMode?: 'remote'
 }
 
 /**
@@ -1200,6 +1320,26 @@ export interface CWBApi {
   removeProject(id: string): Promise<void>
   /** 重命名项目（仅显示名） */
   renameProject(id: string, name: string): Promise<ProjectRecord>
+  /**
+   * v2.8 模式 L：为远程项目创建本地 git 镜像（clone，core.autocrlf=false；幂等——
+   * 已有镜像直接返回记录）。认证缝：key 档案走系统 OpenSSH（D0-a 前置）；
+   * password 档案走 plink 暂替（未装 plink 报错指引密钥认证）。
+   */
+  createProjectMirror(id: string): Promise<ProjectRecord>
+  /** v2.8 模式 L：镜像同步（pull --rebase）。code≠0 时 output 含 git 诊断尾部 */
+  syncProjectMirror(id: string): Promise<MirrorOpResult>
+  /**
+   * v2.8 模式 L：推送镜像当前分支（push origin HEAD）。home 仓
+   * receive.denyCurrentBranch=updateInstead：工作区脏时拒收（决议⑧单写者纪律）——
+   * code≠0 且 output 含 reject 诊断。
+   */
+  pushProjectMirror(id: string): Promise<MirrorOpResult>
+  /**
+   * v2.8 模式 L：镜像同步状态检测（§14 胶囊数据源）。本地层（branch/dirty）+
+   * fetch 后 ahead/behind（fetch 失败 → offline 态照常返回本地层）；
+   * remoteBranch=home 机检出分支（best-effort ssh 探测，失败缺省）。
+   */
+  projectMirrorStatus(id: string): Promise<MirrorStatusResult>
 
   // ── tasks（6）────────────────────────────────
   /** 任务列表（projectId 省略=全部） */
@@ -1586,6 +1726,16 @@ export interface CWBApi {
   startRemoteProxy(connectionId: string): Promise<RemoteProxyStatus>
   /** VM 侧代理停止（v1.6.1：server 帧 proxy.stop） */
   stopRemoteProxy(connectionId: string): Promise<RemoteProxyStatus>
+
+  // ── v2.7.0 端口转发面板（§9.1；运行时监听面，存储随档案 saveConnection）──
+  /** 当前规则监听清单（未连接/无监听=空数组；不抛错） */
+  listPortForwards(connectionId: string): Promise<PortForwardStatus[]>
+  /** 应用一条规则（固定本地端口监听；远端目标白名单强制 127.0.0.1，冲突 reject） */
+  applyPortForward(connectionId: string, rule: PortForwardRule): Promise<number>
+  /** 撤一条规则监听（幂等；未知 ruleId 静默成功） */
+  removePortForward(connectionId: string, ruleId: string): Promise<void>
+  /** 转发清单变化订阅（apply/remove/连接自动恢复后广播；disposer 模式） */
+  onForwardsChanged(cb: (e: ForwardsChangedEvent) => void): Unsubscribe
 
   // ── smoke（1，测试专用）──────────────────────
   /** S4 冒烟回执：renderer 收到 PTY 数据后回报 main */

@@ -8,7 +8,11 @@ import { TerminalPanel, focusActiveTerminal } from './components/TerminalPanel'
 import { SmokeBridge } from './components/SmokeBridge'
 import { SettingsDialog } from './components/SettingsDialog'
 import { ServerInstallDialog } from './components/ServerInstallDialog'
-import { ConnectErrorToast, HostKeyConfirmDialog } from './components/HostKeyConfirmDialog'
+import {
+  ConnectErrorToast,
+  HostKeyConfirmDialog,
+  MirrorErrorToast
+} from './components/HostKeyConfirmDialog'
 import { ColdResumeDialog } from './components/ColdResumeDialog'
 import { AnswerBanner } from './components/AnswerBanner'
 import { ShortcutHost } from './components/ShortcutHost'
@@ -130,6 +134,7 @@ export function App() {
   // 常驻挂载型浮层的开合状态：交给各自的错误边界做 resetKey（见浮层槽的注释）
   const pendingHostKeyConfirm = useAppStore((s) => s.pendingHostKeyConfirm)
   const connectError = useAppStore((s) => s.connectError)
+  const mirrorError = useAppStore((s) => s.mirrorError) // v2.8 模式 L：镜像动作失败浮出
   const coldResume = useAppStore((s) => s.coldResume)
   const answerPendings = useAppStore((s) => s.answerPendings)
   const paletteOpen = useAppStore((s) => s.paletteOpen)
@@ -237,6 +242,13 @@ export function App() {
           dismiss={() => useAppStore.getState().dismissConnectError()}
         >
           <ConnectErrorToast />
+        </SurfaceBoundary>
+        {/* v2.8 模式 L：镜像动作失败浮出（git 诊断尾部/updateInstead 拒收诊断） */}
+        <SurfaceBoundary
+          resetKey={mirrorError}
+          dismiss={() => useAppStore.getState().dismissMirrorError()}
+        >
+          <MirrorErrorToast />
         </SurfaceBoundary>
         {/* v2.2.0 手机答复：待答复横幅（左下角浮层，保持现状）。没有开合状态可复位，不给「关闭」；
             挂起集合一变（答复 / 取消 / 新挂起）即清错误态 */}

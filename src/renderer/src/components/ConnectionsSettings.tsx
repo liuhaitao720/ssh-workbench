@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import type { ConnectionRecord, RemoteProxyStatus } from '../../../shared/types'
+import type { ConnectionRecord, PortForwardRule, RemoteProxyStatus } from '../../../shared/types'
 import type { MessageKey } from '../../../shared/i18n'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { Icon } from './icons'
 import { PasswordInput, SettingsConfirmModal, errMsg } from './settings/SettingsPrimitives'
 import type { ConfirmPromptState } from './settings/SettingsPrimitives'
+import { ForwardsEditor } from './ForwardsEditor'
 
 /**
  * S2 testConnection 实际返回超集（TestConnectionOutcome：ok/error/kind/
@@ -40,6 +41,8 @@ interface ConnFormState {
   id: string
   name: string
   host: string
+  /** v2.8.0 备选地址（逗号分隔字符串态；保存拆 alternateHosts）——主链路不通依序试拨 */
+  altHosts: string
   port: string
   user: string
   authMethod: 'key' | 'password'
@@ -47,31 +50,41 @@ interface ConnFormState {
   password: string
   /** v2.1.6 连接分组（目录）：空=未分组 */
   group: string
+  /** v2.7.0 端口转发规则（§9.1）：随档案持久化，连接后自动恢复监听 */
+  forwards: PortForwardRule[]
+  /** v2.7.0 本地镜像开发模式（模式 L）开关：默认关闭 */
+  localMirrorEnabled: boolean
 }
 
 const emptyConnForm = (): ConnFormState => ({
   id: '',
   name: '',
   host: '',
+  altHosts: '',
   port: '22',
   user: '',
   authMethod: 'key',
   keyPath: '',
   password: '',
-  group: ''
+  group: '',
+  forwards: [],
+  localMirrorEnabled: false
 })
 
 const connFormOf = (c: ConnectionRecord): ConnFormState => ({
   id: c.id,
   name: c.name,
   host: c.host,
+  altHosts: (c.alternateHosts ?? []).join(', '),
   port: String(c.port),
   user: c.user,
   authMethod: c.authMethod,
   keyPath: c.keyPath ?? '',
   // 密码不回读展示（契约注：passwordEncrypted 仅 S2 connections-store 读写）
   password: '',
-  group: c.group ?? ''
+  group: c.group ?? '',
+  forwards: c.forwards ?? [],
+  localMirrorEnabled: c.localMirrorEnabled === true
 })
 
 type ConnFieldKey = 'name' | 'host' | 'port' | 'user' | 'keyPath'
@@ -173,6 +186,13 @@ export function ConnectionsSection({
     }
     setInvalidField(null)
     const editing = connections.find((c) => c.id === form.id)
+    // v2.8.0 备选地址：逗号/空白/分号分隔 → 保序去重（main 侧 parseAlternateHosts
+    // 再归一化兜底——表单侧只做拆分展示）
+    const altHosts: string[] = []
+    for (const piece of form.altHosts.split(/[\s,;，；]+/)) {
+      const h = piece.trim()
+      if (h !== '' && !altHosts.includes(h)) altHosts.push(h)
+    }
     const rec: ConnectionRecord = {
       id: form.id,
       name: form.name.trim(),
@@ -180,6 +200,7 @@ export function ConnectionsSection({
       port: Number(form.port),
       user: form.user.trim(),
       authMethod: form.authMethod,
+      ...(altHosts.length > 0 ? { alternateHosts: altHosts } : {}),
       ...(form.authMethod === 'key' ? { keyPath: form.keyPath.trim() } : {}),
       // 明文仅经 IPC 单程传递（main 侧 parseConnectionInput 读取后即刻 safeStorage
       // 加密；字段名必须用一次性 password——放进 passwordEncrypted 会被
@@ -187,6 +208,8 @@ export function ConnectionsSection({
       // 留空=保持原值。
       ...(form.password !== '' ? { password: form.password } : {}),
       ...(form.group.trim() !== '' ? { group: form.group.trim().slice(0, 40) } : {}),
+      ...(form.forwards.length > 0 ? { forwards: form.forwards } : {}),
+      ...(form.localMirrorEnabled ? { localMirrorEnabled: true } : {}),
       createdAt: editing?.createdAt ?? new Date().toISOString()
     }
     setFormError('')
@@ -392,6 +415,28 @@ export function ConnectionsSection({
               </div>
             </div>
             <div className="form-row">
+              <label className="form-label" htmlFor={`${formIdPrefix}-altHosts`}>
+                {t('conn.dialog.altHosts')}
+              </label>
+              <div className="form-control">
+                <input
+                  id={`${formIdPrefix}-altHosts`}
+                  className="settings-input grow mono"
+                  type="text"
+                  aria-label={t('conn.dialog.altHosts')}
+                  aria-describedby={`${formIdPrefix}-altHosts-hint`}
+                  placeholder="2001:db8::1"
+                  value={form.altHosts}
+                  onChange={(e) => {
+                    setForm({ ...form, altHosts: e.target.value })
+                  }}
+                />
+                <span id={`${formIdPrefix}-altHosts-hint`} className="hint-small">
+                  {t('conn.dialog.altHostsHint')}
+                </span>
+              </div>
+            </div>
+            <div className="form-row">
               <label className="form-label" htmlFor={`${formIdPrefix}-port`}>
                 {t('conn.dialog.port')}
               </label>
@@ -469,6 +514,31 @@ export function ConnectionsSection({
                 <span className="hint-inline">{t('conn.kindDevBadge')}</span>
               </div>
             </div>
+            {/* v2.7.0 本地镜像开发模式（模式 L）开关：默认关闭，按连接显式启用 */}
+            <div className="form-row">
+              <label className="form-label" htmlFor={`${formIdPrefix}-local-mirror`}>
+                {t('conn.localMirror.label')}
+              </label>
+              <div className="form-control">
+                <label className="dialog-check">
+                  <input
+                    id={`${formIdPrefix}-local-mirror`}
+                    className="switch-input"
+                    type="checkbox"
+                    data-testid="conn-local-mirror-toggle"
+                    checked={form.localMirrorEnabled}
+                    onChange={(e) => setForm({ ...form, localMirrorEnabled: e.target.checked })}
+                  />
+                  {t('conn.localMirror.toggle')}
+                </label>
+                <p className="hint-small">{t('conn.localMirror.hint')}</p>
+              </div>
+            </div>
+            {/* v2.7.0 端口转发（§9.1）：档案级规则编辑；连接后自动恢复（面板状态条可视） */}
+            <ForwardsEditor
+              forwards={form.forwards}
+              onChange={(next) => setForm({ ...form, forwards: next })}
+            />
             <div className="form-row">
               <span className="form-label">{t('conn.dialog.authMethod')}</span>
               <div className="form-control theme-choice" role="radiogroup" aria-label={t('conn.dialog.authMethod')}>

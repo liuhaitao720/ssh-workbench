@@ -27,6 +27,12 @@ export interface SshClientTuning {
 
 export interface OpenSshClientOptions extends SshClientTuning {
   language: () => Language
+  /**
+   * v2.8.0 故障转移拨号覆盖（缺省 = record.host）：RealConnectionManager 逐
+   * 候选地址试拨时传入当前候选；TOFU 指纹锁定仍以 record 侧主地址锁定的
+   * lastHostKeyFingerprint 为准（同一主机多接口 = 同一 sshd 密钥）。
+   */
+  hostOverride?: string
 }
 
 export interface OpenedSshClient {
@@ -47,7 +53,7 @@ export function openSshClient(
 ): Promise<OpenedSshClient> {
   const lang = opts.language()
   const config: ConnectConfig = {
-    host: record.host,
+    host: opts.hostOverride ?? record.host,
     port: record.port,
     username: record.user,
     readyTimeout: opts.connectTimeoutMs ?? 20_000,

@@ -13,7 +13,7 @@ import { Server as SshServer } from 'ssh2'
 import { IpcChannels } from '../../shared/ipc-channels'
 import type { ConnectionManager } from '../ssh/connection-manager'
 import { ConnectionError } from '../ssh/errors'
-import { RealConnectionManager, RealSftpSession, browseRemoteDir } from '../ssh/manager'
+import { RealConnectionManager, RealSftpSession, browseRemoteDir, sshEndpointCandidatesOf } from '../ssh/manager'
 import { createSshConnectionStack } from '../ssh'
 import {
   ConnectionsStore,
@@ -176,7 +176,13 @@ async function startMockSshd(opts: {
   /** true=接受任意带签名的 publickey 认证（v1.5.2 密钥认证 TOFU 测试用） */
   acceptPublickey?: boolean
   exec?: Record<string, ExecScript>
+  /**
+   * v2.8.0 故障转移测试：绑定地址（缺省 127.0.0.1）。多 loopback 地址（127.0.0.2
+   * 等整个 127/8 均回环）= 同机多网络接口替身——同端口只在一个接口上可达。
+   */
+  bindHost?: string
 }): Promise<MockSshdHandle> {
+  const bind = opts.bindHost ?? '127.0.0.1'
   const proxySockets = new Set<Socket>()
 
   const sshd = new SshServer({ hostKeys: [opts.hostKeyPem] }, (client) => {
@@ -288,14 +294,14 @@ async function startMockSshd(opts: {
 
   const upstreamPort = await new Promise<number>((resolve, reject) => {
     sshd.once('error', reject)
-    sshd.listen(0, '127.0.0.1', () => resolve((sshd.address() as AddressInfo).port))
+    sshd.listen(0, bind, () => resolve((sshd.address() as AddressInfo).port))
   })
 
   // TCP 代理缝：manager 连这里；pause 代理 socket = 网络黑洞（keepalive 判死路径）
   const proxy = createTcpServer((sock) => {
     proxySockets.add(sock)
     sock.on('close', () => proxySockets.delete(sock))
-    const upstream = tcpConnect(upstreamPort, '127.0.0.1')
+    const upstream = tcpConnect(upstreamPort, bind)
     sock.pipe(upstream)
     upstream.pipe(sock)
     const done = (): void => {
@@ -309,7 +315,7 @@ async function startMockSshd(opts: {
   })
   const port = await new Promise<number>((resolve, reject) => {
     proxy.once('error', reject)
-    proxy.listen(0, '127.0.0.1', () => resolve((proxy.address() as AddressInfo).port))
+    proxy.listen(0, bind, () => resolve((proxy.address() as AddressInfo).port))
   })
   openServers.push({ close: () => closeTcpServer(proxy) })
 
@@ -471,6 +477,142 @@ describe('S2 connections-store（1.2/1.4：原子写 + safeStorage 密文往返�
     expect(full.lastHostKeyFingerprint).toBe('SHA256:AAAAbbbb1234')
     expect(store2.revealSecret(full)).toEqual({ password: 'round-trip-pw' })
     expect(store2.list()[0]?.passwordEncrypted).toBeUndefined()
+  })
+
+  it('⑤m 转发规则（v2.7.0）：归一化落盘往返；空数组→undefined；非回环/重复端口被拒；load 脏规则整档丢弃', () => {
+    const dir = newTempDir()
+    const store = makeStore(dir)
+    const base = {
+      id: '',
+      name: 'vm-fwd',
+      host: '192.168.1.20',
+      port: 22,
+      user: 'dev',
+      authMethod: 'password' as const,
+      password: 'pw-fwd'
+    }
+    const parsed = parseConnectionInput('zh', {
+      ...base,
+      forwards: [{ id: '', localPort: 15433, remoteHost: '127.0.0.1', remotePort: 15433, enabled: true, name: ' pg ' }]
+    })
+    expect(parsed.record.forwards?.[0]?.id).not.toBe('') // 缺 id 补 uuid
+    expect(parsed.record.forwards?.[0]?.name).toBe('pg') // 名字 trim
+    expect(parsed.record.forwards?.[0]?.remoteHost).toBe('127.0.0.1')
+    const saved = store.save(parsed.record, parsed.plainPassword)
+    expect(saved.forwards).toEqual([
+      {
+        id: parsed.record.forwards?.[0]?.id,
+        name: 'pg',
+        localPort: 15433,
+        remoteHost: '127.0.0.1',
+        remotePort: 15433,
+        enabled: true
+      }
+    ])
+    expect(makeStore(dir).get(saved.id)?.forwards?.length).toBe(1) // 新实例读回
+
+    // 空数组归一化为 undefined（不落盘）
+    expect(parseConnectionInput('zh', { ...base, forwards: [] }).record.forwards).toBeUndefined()
+
+    // 非回环目标拒绝（决议④）
+    expect(() =>
+      parseConnectionInput('zh', {
+        ...base,
+        forwards: [{ id: 'x', localPort: 1, remoteHost: '10.0.0.9', remotePort: 2, enabled: true }]
+      })
+    ).toThrow(/127\.0\.0\.1/)
+    expect(() =>
+      store.save({
+        ...parsed.record,
+        id: '',
+        user: 'dev2', // 避开 (user,host,port) 新增去重，直击转发规则复验
+        forwards: [{ id: 'x', localPort: 1, remoteHost: '192.168.1.1', remotePort: 2, enabled: true }]
+      })
+    ).toThrow(/127\.0\.0\.1/) // save 直收 record 同样复验（绕过 parse 的内部路径）
+
+    // 档案内本地端口重复拒绝
+    expect(() =>
+      parseConnectionInput('zh', {
+        ...base,
+        forwards: [
+          { id: 'a', localPort: 5, remoteHost: '127.0.0.1', remotePort: 6, enabled: true },
+          { id: 'b', localPort: 5, remoteHost: '127.0.0.1', remotePort: 7, enabled: false }
+        ]
+      })
+    ).toThrow()
+
+    // load 侧：手改文件注入坏规则 → 整档丢弃（与既有字段同一防御哲学）
+    const file = join(dir, 'connections.json')
+    const j = JSON.parse(readFileSync(file, 'utf8')) as { connections: Array<Record<string, unknown>> }
+    j.connections[0]!['forwards'] = [
+      { id: 'bad', localPort: 70000, remoteHost: '127.0.0.1', remotePort: 1, enabled: true }
+    ]
+    writeFileSync(file, JSON.stringify(j))
+    expect(makeStore(dir).list()).toHaveLength(0)
+  })
+
+  it('⑤n 备选地址（v2.8.0 故障转移）：trim/去重/跳空归一化；空数组→undefined；越界拒绝；save 往返；load 脏档案整档丢弃', () => {
+    const dir = newTempDir()
+    const store = makeStore(dir)
+    const base = {
+      id: '',
+      name: 'vm-alt',
+      host: '100.99.205.96',
+      port: 22,
+      user: 'lht',
+      authMethod: 'password' as const,
+      password: 'pw-alt'
+    }
+
+    // 归一化：trim + 保序去重 + 跳过空项；与主地址重复不在 parse 层去（拨号侧兜底）
+    const parsed = parseConnectionInput('zh', {
+      ...base,
+      alternateHosts: [' 2001:db8::1 ', '100.99.205.96', '2001:db8::1', '   ']
+    })
+    expect(parsed.record.alternateHosts).toEqual([
+      '2001:db8::1',
+      '100.99.205.96'
+    ])
+
+    // 空数组/全空 → undefined（不落盘）；缺省 → undefined
+    expect(parseConnectionInput('zh', { ...base, alternateHosts: [] }).record.alternateHosts).toBeUndefined()
+    expect(parseConnectionInput('zh', { ...base, alternateHosts: ['', '  '], user: 'lht2' }).record.alternateHosts).toBeUndefined()
+    expect(parseConnectionInput('zh', base).record.alternateHosts).toBeUndefined()
+
+    // 越界拒绝：非数组 / 非字符串元素 / >4 条 / 单条 >255
+    expect(() => parseConnectionInput('zh', { ...base, alternateHosts: '2408::cd4f' })).toThrow()
+    expect(() => parseConnectionInput('zh', { ...base, alternateHosts: [123] })).toThrow()
+    expect(() =>
+      parseConnectionInput('zh', {
+        ...base,
+        alternateHosts: ['a', 'b', 'c', 'd', 'e']
+      })
+    ).toThrow()
+    expect(() => parseConnectionInput('zh', { ...base, alternateHosts: ['x'.repeat(256)] })).toThrow()
+    // 安全收紧（review-gate C7/C8）：拒绝前导 `-` 与空白/换行控制字符
+    expect(() => parseConnectionInput('zh', { ...base, user: '--upload-pack=evil' })).toThrow()
+    expect(() => parseConnectionInput('zh', { ...base, host: '-oProxyCommand=evil' })).toThrow()
+    expect(() => parseConnectionInput('zh', { ...base, alternateHosts: ['-bad'] })).toThrow()
+    expect(() => parseConnectionInput('zh', { ...base, alternateHosts: ['bad host'] })).toThrow()
+    expect(() => parseConnectionInput('zh', { ...base, alternateHosts: ['bad\nhost'] })).toThrow()
+
+    // save 往返（含绕过 parse 的直收 record 路径复验 + 非法形态拒绝）
+    const saved = store.save(parsed.record, parsed.plainPassword)
+    expect(saved.alternateHosts).toEqual(['2001:db8::1', '100.99.205.96'])
+    expect(makeStore(dir).get(saved.id)?.alternateHosts).toEqual([
+      '2001:db8::1',
+      '100.99.205.96'
+    ])
+    expect(() =>
+      store.save({ ...store.get(saved.id)!, id: '', user: 'lht3', alternateHosts: ['x', 42] as unknown as string[] })
+    ).toThrow()
+
+    // load 侧：手改文件注入脏 alternateHosts → 整档丢弃（三防线同构）
+    const file = join(dir, 'connections.json')
+    const j = JSON.parse(readFileSync(file, 'utf8')) as { connections: Array<Record<string, unknown>> }
+    j.connections[0]!['alternateHosts'] = ['ok', 7]
+    writeFileSync(file, JSON.stringify(j))
+    expect(makeStore(dir).list()).toHaveLength(0)
   })
 
   it('⑤c 编辑语义：不重输密码保留密文；密码认证缺密文保存被拒；换 key 认证旧密文不迁移', () => {
@@ -720,6 +862,121 @@ describe('S2 RealConnectionManager（认证/TOFU/判死/退避/转发）', () =>
     await mgr.connect(id)
     expect(mgr.getState(id)).toBe('connected')
   }, 15_000)
+
+  it('②c 多端点故障转移（v2.8.0，2026-12-13 用户需求：Tailscale 主链路不通切 IPv6——镜像不重获取）：主死→备选接通（activeHost+日志）/ TOFU 致命错不被故障转移吞掉 / 全死抛主地址错误', async () => {
+    // 候选纯函数：[host, ...alternateHosts] 保序去重（主地址恒首）
+    expect(sshEndpointCandidatesOf({ host: 'h', alternateHosts: ['h', ' a ', 'b'] })).toEqual(['h', 'a', 'b'])
+    expect(sshEndpointCandidatesOf({ host: 'h', alternateHosts: [] })).toEqual(['h'])
+    expect(sshEndpointCandidatesOf({ host: 'h' })).toEqual(['h'])
+
+    // 备选 sshd 绑第二 loopback 接口（127.0.0.2）——主地址 127.0.0.1 同端口无人监听=「主链路不通」替身
+    const alt = await startMockSshd({
+      hostKeyPem: HOST_KEY_A,
+      expectedPassword: 'pw-ok',
+      exec: SELF_CHECK_EXEC_OK,
+      bindHost: '127.0.0.2'
+    })
+    const store = makeStore(newTempDir())
+    const mgr = makeManager(store)
+    const logs: string[] = []
+    mgr.onLog((e) => logs.push(e.message))
+
+    const saveWithAlternates = async (
+      port: number,
+      alternates: string[],
+      extra: Record<string, unknown> = {},
+      user = 'vmuser'
+    ): Promise<string> => {
+      const parsed = parseConnectionInput('zh', {
+        id: '',
+        name: '多端点连接',
+        host: '127.0.0.1',
+        port,
+        user,
+        authMethod: 'password',
+        password: 'pw-ok',
+        ...(alternates.length > 0 ? { alternateHosts: alternates } : {}),
+        ...extra
+      })
+      return store.save(parsed.record, parsed.plainPassword).id
+    }
+
+    // 场景1：主地址 refused → 备选接通：connected + activeHost=备选 + failover 日志
+    const id1 = await saveWithAlternates(alt.port, ['127.0.0.2'])
+    await mgr.connect(id1)
+    expect(mgr.getState(id1)).toBe('connected')
+    expect(mgr.getActiveHost?.(id1)).toBe('127.0.0.2')
+    expect(logs.some((m) => m.includes('endpoint failover') && m.includes('127.0.0.2'))).toBe(true)
+    // connected 日志带实际生效端点（可观测性——用户能在日志看到走的哪条链路）
+    expect(logs.some((m) => m.startsWith(`connected 127.0.0.2:${alt.port} as vmuser`))).toBe(true)
+    await mgr.disconnect(id1)
+    expect(mgr.getActiveHost?.(id1)).toBeUndefined() // 断开即清除（下次从主地址重试）
+    expect(mgr.getActiveHost?.('no-such-id')).toBeUndefined()
+    await alt.destroy()
+
+    // 场景2（密钥认证 TOFU 经故障转移环）：主 refused → 备选 hostKeyConfirm——致命错原样上抛（不吞）
+    const altKey = await startMockSshd({
+      hostKeyPem: HOST_KEY_A,
+      acceptPublickey: true,
+      exec: SELF_CHECK_EXEC_OK,
+      bindHost: '127.0.0.2'
+    })
+    const keyId = await saveWithAlternates(altKey.port, ['127.0.0.2'], {
+      name: '多端点密钥连接',
+      authMethod: 'key',
+      password: undefined,
+      keyPath: writeClientKeyFile()
+    }, 'vmuser2')
+    const confirm = await mgr.connect(keyId).then(
+      () => {
+        throw new Error('expected hostKeyConfirm')
+      },
+      (e: unknown) => e as ConnectionError
+    )
+    expect(confirm.kind).toBe('hostKeyConfirm')
+    expect(confirm.hostKeyFingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]{43}$/)
+    expect(mgr.getActiveHost?.(keyId)).toBeUndefined()
+    // UI 确认=锁定指纹 → 再连：主 refused → 备选接通（TOFU 走的备选端点指纹=同机同 sshd 密钥）
+    store.save({ ...store.get(keyId)!, lastHostKeyFingerprint: confirm.hostKeyFingerprint })
+    await mgr.connect(keyId)
+    expect(mgr.getState(keyId)).toBe('connected')
+    expect(mgr.getActiveHost?.(keyId)).toBe('127.0.0.2')
+    await mgr.disconnect(keyId)
+
+    // 场景2b：备选 sshd 换 key（HOST_KEY_B）→ hostKeyChanged 阻断——故障转移不得掩盖安全红线
+    await altKey.destroy()
+    const altB = await startMockSshd({
+      hostKeyPem: HOST_KEY_B,
+      acceptPublickey: true,
+      exec: SELF_CHECK_EXEC_OK,
+      bindHost: '127.0.0.2'
+    })
+    store.save({ ...store.get(keyId)!, port: altB.port })
+    const changed = await mgr.connect(keyId).then(
+      () => {
+        throw new Error('expected hostKeyChanged')
+      },
+      (e: unknown) => e as ConnectionError
+    )
+    expect(changed.kind).toBe('hostKeyChanged')
+    expect(mgr.getState(keyId)).toBe('offline')
+    expect(mgr.getActiveHost?.(keyId)).toBeUndefined()
+    await altB.destroy()
+
+    // 场景3：主/备全死 → 抛主地址（首个）的错误，不虚构备选的成功语义
+    const deadPort = await freeTcpPort()
+    const id3 = await saveWithAlternates(deadPort, ['127.0.0.2'], {}, 'vmuser3')
+    const refused = await mgr.connect(id3).then(
+      () => {
+        throw new Error('expected refused')
+      },
+      (e: unknown) => e as ConnectionError
+    )
+    expect(refused.kind).toBe('refused')
+    expect(mgr.getState(id3)).toBe('offline')
+    expect(mgr.getActiveHost?.(id3)).toBeUndefined()
+    expect(logs.filter((m) => m.includes('trying next candidate')).length).toBeGreaterThanOrEqual(1)
+  }, 30_000)
 
   it('③ keepalive 连续 3 次无响应判死（4.4=A；短间隔注入）→ reconnecting → 恢复', async () => {
     const sshd = await startMockSshd({
@@ -1153,4 +1410,176 @@ describe('S2+ v2.1.0 shell()（SSH 纯终端——ssh2 shell 通道）', () => {
     s2.close()
     expect(mgr.getState(cid)).toBe('connected')
   })
+})
+
+// ── ⑧ v2.7.0 端口转发面板核心（§9.1：回环白名单 + 规则运行时面 + 连接对账恢复）──
+
+describe('v2.7.0 端口转发面板核心（§9.1）', () => {
+  it('⑧a forwardOut 白名单：非 127.0.0.1 目标拒绝（决议④），127.0.0.1 正常建立', async () => {
+    const sshd = await startMockSshd({
+      hostKeyPem: HOST_KEY_A,
+      expectedPassword: 'pw-ok',
+      exec: { ...SELF_CHECK_EXEC_OK }
+    })
+    const store = makeStore(newTempDir())
+    const mgr = makeManager(store)
+    const id = await savePasswordRecord(store, sshd.port, 'pw-ok')
+    await mgr.connect(id)
+
+    await expect(mgr.forwardOut(id, '192.168.1.50', 80)).rejects.toMatchObject({
+      kind: 'forwardForbidden'
+    })
+    await expect(mgr.forwardOut(id, 'localhost', 80)).rejects.toMatchObject({
+      kind: 'forwardForbidden'
+    }) // 仅字面 127.0.0.1 白名单（localhost 可能解析 ::1，不放行）
+
+    const echoServer = createTcpServer((s) => s.pipe(s))
+    const echoPort = await new Promise<number>((resolve, reject) => {
+      echoServer.once('error', reject)
+      echoServer.listen(0, '127.0.0.1', () => resolve((echoServer.address() as AddressInfo).port))
+    })
+    openServers.push({ close: () => closeTcpServer(echoServer) })
+    const p = await mgr.forwardOut(id, '127.0.0.1', echoPort) // 回环目标不受影响（cwb 隧道锚点既有语义）
+    expect(p).toBeGreaterThan(0)
+    await mgr.disconnect(id)
+  }, 15_000)
+
+  it('⑧b applyPortForward：固定端口隧道往返；同 id 幂等；占用报 forwardPortBusy；remove 释放', async () => {
+    const sshd = await startMockSshd({
+      hostKeyPem: HOST_KEY_A,
+      expectedPassword: 'pw-ok',
+      exec: { ...SELF_CHECK_EXEC_OK }
+    })
+    const store = makeStore(newTempDir())
+    const mgr = makeManager(store)
+    const id = await savePasswordRecord(store, sshd.port, 'pw-ok')
+    await mgr.connect(id)
+
+    const echoServer = createTcpServer((s) => s.pipe(s))
+    const echoPort = await new Promise<number>((resolve, reject) => {
+      echoServer.once('error', reject)
+      echoServer.listen(0, '127.0.0.1', () => resolve((echoServer.address() as AddressInfo).port))
+    })
+    openServers.push({ close: () => closeTcpServer(echoServer) })
+
+    const localPort = await freeTcpPort()
+    const rule = {
+      id: 'rule-1',
+      name: 'pg',
+      localPort,
+      remoteHost: '127.0.0.1',
+      remotePort: echoPort,
+      enabled: true
+    }
+    expect(await mgr.applyPortForward(id, rule)).toBe(localPort) // 固定端口=规则价值
+    expect(await mgr.applyPortForward(id, rule)).toBe(localPort) // 同 id 幂等（不重建监听）
+
+    // 隧道往返（经 mock sshd tcpip 真实拨号到 echo 服务）
+    const tunneled = tcpConnect(localPort, '127.0.0.1')
+    const echoed = await new Promise<string>((resolve, reject) => {
+      let buf = ''
+      const timer = setTimeout(() => reject(new Error(`tunnel echo timeout, got=${buf}`)), 5_000)
+      tunneled.on('data', (c: Buffer) => {
+        buf += c.toString('utf8')
+        if (buf === 'pg-ping') {
+          clearTimeout(timer)
+          resolve(buf)
+        }
+      })
+      tunneled.on('error', reject)
+      tunneled.on('connect', () => tunneled.write('pg-ping'))
+    })
+    expect(echoed).toBe('pg-ping')
+    tunneled.destroy()
+
+    // 非回环规则拒绝（白名单对 apply 同样生效）
+    await expect(mgr.applyPortForward(id, { ...rule, id: 'rule-2', remoteHost: '10.0.0.5' })).rejects.toMatchObject({
+      kind: 'forwardForbidden'
+    })
+    // 固定端口被已跟踪监听占用（同端口不同 id）→ 结构化 forwardPortBusy
+    await expect(mgr.applyPortForward(id, { ...rule, id: 'rule-3' })).rejects.toMatchObject({
+      kind: 'forwardPortBusy'
+    })
+
+    const st = await mgr.listPortForwards(id)
+    expect(st).toEqual([
+      { ruleId: 'rule-1', localPort, remoteHost: '127.0.0.1', remotePort: echoPort, active: true }
+    ])
+
+    // remove 释放端口 → 可用同端口重建（IDE 占用排障路径）
+    await mgr.removePortForward(id, rule.id)
+    expect(await mgr.listPortForwards(id)).toEqual([])
+    expect(await mgr.applyPortForward(id, rule)).toBe(localPort)
+    await mgr.disconnect(id)
+  }, 20_000)
+
+  it('⑧c 连接对账恢复：connect 自动应用启用规则、停用不建；disconnect 全撤；重连恢复', async () => {
+    const sshd = await startMockSshd({
+      hostKeyPem: HOST_KEY_A,
+      expectedPassword: 'pw-ok',
+      exec: { ...SELF_CHECK_EXEC_OK }
+    })
+    const store = makeStore(newTempDir())
+    const echoA = createTcpServer((s) => s.pipe(s))
+    const echoB = createTcpServer((s) => s.pipe(s))
+    const [echoAPort, echoBPort] = await Promise.all([
+      new Promise<number>((resolve, reject) => {
+        echoA.once('error', reject)
+        echoA.listen(0, '127.0.0.1', () => resolve((echoA.address() as AddressInfo).port))
+      }),
+      new Promise<number>((resolve, reject) => {
+        echoB.once('error', reject)
+        echoB.listen(0, '127.0.0.1', () => resolve((echoB.address() as AddressInfo).port))
+      })
+    ])
+    openServers.push(
+      { close: () => closeTcpServer(echoA) },
+      { close: () => closeTcpServer(echoB) }
+    )
+    const localPortA = await freeTcpPort()
+    const localPortB = await freeTcpPort()
+
+    const parsed = parseConnectionInput('zh', {
+      id: '',
+      name: 'vm-fwd',
+      host: '127.0.0.1',
+      port: sshd.port,
+      user: 'vmuser',
+      authMethod: 'password',
+      password: 'pw-ok',
+      forwards: [
+        { id: 'f-a', localPort: localPortA, remoteHost: '127.0.0.1', remotePort: echoAPort, enabled: true },
+        { id: 'f-b', localPort: localPortB, remoteHost: '127.0.0.1', remotePort: echoBPort, enabled: false }
+      ]
+    })
+    const saved = store.save(parsed.record, parsed.plainPassword)
+
+    const mgr = makeManager(store)
+    await mgr.connect(saved.id) // 连接建立 → restoreForwards 自动应用
+    expect(await mgr.listPortForwards(saved.id)).toEqual([
+      { ruleId: 'f-a', localPort: localPortA, remoteHost: '127.0.0.1', remotePort: echoAPort, active: true }
+    ])
+
+    // 停用规则未占端口——同端口可手动应用
+    expect(
+      await mgr.applyPortForward(saved.id, {
+        id: 'f-c',
+        localPort: localPortB,
+        remoteHost: '127.0.0.1',
+        remotePort: echoBPort,
+        enabled: true
+      })
+    ).toBe(localPortB)
+
+    // 断开：监听全撤、规则清空（下次 connect 由对账重建）
+    await mgr.disconnect(saved.id)
+    expect(await mgr.listPortForwards(saved.id)).toEqual([])
+
+    // 重连：仅档案内启用规则恢复（f-c 是运行时手动应用、不在档案——不恢复）
+    await mgr.connect(saved.id)
+    expect(await mgr.listPortForwards(saved.id)).toEqual([
+      { ruleId: 'f-a', localPort: localPortA, remoteHost: '127.0.0.1', remotePort: echoAPort, active: true }
+    ])
+    await mgr.disconnect(saved.id)
+  }, 20_000)
 })

@@ -2,7 +2,7 @@ import { createContext, memo, useContext, useEffect, useRef, useState } from 're
 import type { RefObject } from 'react'
 import type { ConnectionRecord, ConnectionRuntimeState, ProjectRecord, TaskRecord } from '../../../shared/types'
 import type { MessageKey } from '../../../shared/i18n'
-import { useAppStore } from '../store'
+import { activeMirrorDirOf, isLocalMirrorEnabled, useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { useEscapeClose } from '../hooks/useEscapeClose'
 import { TaskStatusDot } from './TaskStatusDot'
@@ -371,6 +371,9 @@ function ProjectNode({
 }) {
   const t = useI18n()
   const selectedProjectId = useAppStore((s) => s.selectedProjectId)
+  const connections = useAppStore((s) => s.connections)
+  const mirrorEnabled = isLocalMirrorEnabled(connections, project.connectionId)
+  const activeMirrorDir = activeMirrorDirOf(connections, project)
   const selectProject = useAppStore((s) => s.selectProject)
   const removeProjectFlow = useAppStore((s) => s.removeProjectFlow)
   const renameProjectFlow = useAppStore((s) => s.renameProjectFlow)
@@ -417,6 +420,30 @@ function ProjectNode({
             label: t('tree.openInSsh'),
             onClick: () =>
               void useAppStore.getState().openSshConsole(project.connectionId!, project.dir)
+          }
+        ]
+      : []),
+    ...(mirrorEnabled && activeMirrorDir === undefined
+      ? [
+          {
+            // v2.8 模式 L（§14，决议⑦）：为远程项目建本地 git 镜像（须在连接设置手动开启开关）
+            label: t('tree.mirrorCreate'),
+            onClick: () => void useAppStore.getState().createMirrorFlow(project.id)
+          }
+        ]
+      : []),
+    ...(activeMirrorDir !== undefined
+      ? [
+          {
+            // v2.8 模式 L：开工纪律——pull --rebase（远端为主、镜像跟随）
+            label: t('tree.mirrorSync'),
+            onClick: () => void useAppStore.getState().syncMirrorFlow(project.id)
+          },
+          {
+            // v2.8 模式 L：推送镜像分支回 home 仓
+            // （updateInstead 单写者纪律——home 工作区脏即拒收，错误原样浮出）
+            label: t('tree.mirrorPush'),
+            onClick: () => void useAppStore.getState().pushMirrorFlow(project.id)
           }
         ]
       : []),

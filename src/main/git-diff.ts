@@ -150,13 +150,18 @@ export interface GitRunner {
   run(args: string[]): Promise<string>
 }
 
-/** 本地 runner（execFile git，无 shell——路径含空格安全由参数数组保证） */
-export function localGitRunner(dir: string): GitRunner {
+/**
+ * 本地 runner（execFile git，无 shell——路径含空格安全由参数数组保证）。
+ * v2.8 模式 L：env 可选注入（镜像仓的网络操作 pull/push/fetch 需 GIT_SSH_COMMAND
+ * 认证缝 + GIT_TERMINAL_PROMPT=0——缺省时终端提示常开可能挂死 UI 动作）。
+ */
+export function localGitRunner(dir: string, env?: Record<string, string>): GitRunner {
   return {
     async run(args) {
       try {
         const { stdout } = await execFileAsync('git', ['-C', dir, '--no-pager', ...args], {
-          maxBuffer: MAX_DIFF_BYTES * 4
+          maxBuffer: MAX_DIFF_BYTES * 4,
+          ...(env !== undefined ? { env } : {})
         })
         return stdout
       } catch (err) {

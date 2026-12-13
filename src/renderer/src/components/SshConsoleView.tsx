@@ -5,7 +5,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
-import type { ConnectionRecord } from '../../../shared/types'
+import type { ConnectionRecord, PortForwardStatus } from '../../../shared/types'
 import { sidCidOf, useAppStore, subscribeSshData } from '../store'
 import { inTabStripNavigation } from '../hooks/tab-strip-nav'
 import { guardRightClickMouseReporting } from '../hooks/term-right-click'
@@ -68,6 +68,30 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
   const frozen = connState !== 'connected' || sessionDead
   // 台账：已开过的连接各留一台；当前连接尚未入册时（首帧）补上
   const panes = openCids.includes(connectionId) ? openCids : [...openCids, connectionId]
+
+  // ── v2.7.0 端口转发状态（§9.1）：清单初拉 + ForwardsChanged 事件跟随 ──
+  // 挂载即拉一次（连接自动恢复的规则已在 main 台账）；apply/remove/重连恢复均
+  // 会广播事件，按 connectionId 过滤（多连接多台常驻，事件串台会污染其他台）。
+  // 组件卸载退订；listPortForwards 失败静默（状态条是增强面，不阻断终端主功能）。
+  const [forwards, setForwards] = useState<PortForwardStatus[]>([])
+  useEffect(() => {
+    let alive = true
+    setForwards([])
+    void window.cwb
+      .listPortForwards(cid)
+      .then((list) => {
+        if (alive) setForwards(list)
+      })
+      .catch(() => {})
+    const off = window.cwb.onForwardsChanged((e) => {
+      if (e.connectionId === cid) setForwards(e.forwards)
+    })
+    return () => {
+      alive = false
+      off()
+    }
+  }, [cid])
+  const activeForwards = forwards.filter((f) => f.active)
 
   /** 换连接下拉：切到该连接自己的台（已开=原样恢复，未开=新建） */
   const switchConn = (cid: string): void => {
@@ -141,6 +165,23 @@ export function SshConsoleView({ connectionId }: { connectionId: string }) {
         <span className="conn-pill" data-state={connState}>
           {connState}
         </span>
+        {/* v2.7.0 端口转发状态胶囊（§9.1）：有规则才显示；title 逐条 local→remote 明细 */}
+        {forwards.length > 0 && (
+          <span
+            className="forwards-pill mono"
+            data-testid="ssh-forwards-strip"
+            data-active={activeForwards.length > 0}
+            aria-label={t('conn.forward.stripAria')}
+            title={forwards
+              .map(
+                (f) =>
+                  `${f.localPort} → ${f.remoteHost}:${f.remotePort}${f.active ? '' : ` · ${t('conn.forward.stripEmpty')}`}`
+              )
+              .join('\n')}
+          >
+            ⇄ {t('conn.forward.stripLabel')} {activeForwards.length}/{forwards.length}
+          </span>
+        )}
         <span className="ssh-toolbar-acts">
           {frozen && (
             <button type="button" className="btn small primary" onClick={reopen}>

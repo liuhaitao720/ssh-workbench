@@ -2,7 +2,7 @@ import './test-setup'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App } from './App'
-import { installCwbMock, makePreset, makeProject, makeTask } from './test-helpers'
+import { installCwbMock, makeConnection, makePreset, makeProject, makeTask } from './test-helpers'
 import { emitTaskData, useAppStore } from './store'
 
 const gitProject = makeProject({ id: 'pg', name: 'GitProj', isGit: true, dir: 'D:\\gitproj' })
@@ -32,6 +32,7 @@ async function renderWithProject(
     providers?: import('../../shared/types').ProviderConfig[]
     defaultProviderId?: string
     presets?: import('../../shared/types').PresetAgentConfig[]
+    connections?: import('../../shared/types').ConnectionRecord[]
   } = {}
 ) {
   const api = installCwbMock({ projects: [project], tasks, ...providerOpts })
@@ -824,5 +825,109 @@ describe('v2.0.2 首开自愈（远程任务失同步：running→exited 且本�
     }
     await act(async () => {})
     expect(api2.resumeTask).not.toHaveBeenCalled()
+  })
+})
+
+// ── v2.8 模式 L（设计_异地开发调试部署方案 §14，决议⑦）：本地镜像桥 ──
+describe('本地镜像项目（模式 L）', () => {
+  const mirrorConn = makeConnection({ id: 'conn-1', localMirrorEnabled: true })
+  const mirrorProject = makeProject({
+    id: 'pm',
+    name: 'MirrorProj',
+    isGit: true,
+    dir: '/srv/stock/demo',
+    connectionId: 'conn-1',
+    mirrorDir: 'D:\WorkWithAI\mirrors\demo'
+  })
+
+  it('连接未开启模式 L 开关（默认关闭）时：不显示创建/同步镜像，新建任务走远端且不显示模式段选', async () => {
+    const offConn = makeConnection({ id: 'conn-1' })
+    const api = await renderWithProject(mirrorProject, [], { connections: [offConn] })
+    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    expect(screen.queryByRole('menuitem', { name: /创建本地镜像/ })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /同步镜像/ })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /推送镜像/ })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
+    const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets')
+    expect(within(dialog).queryByTestId('nt-mode-seg')).toBeNull()
+    expect(api.listPresets).toHaveBeenCalledWith('conn-1')
+  })
+
+  it('新建任务：镜像项目 listPresets 走本机（undefined）且显示模式 L 提示', async () => {
+    const api = await renderWithProject(mirrorProject, [], { connections: [mirrorConn] })
+    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
+    const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets') // 预置列表异步拉取完成
+    // 决议⑦：镜像项目任务全链路本地化——预置读本机（connectionId 传 undefined）
+    expect(api.listPresets).toHaveBeenCalledWith(undefined)
+    expect(within(dialog).getByText(/本地镜像项目/)).toBeDefined()
+  })
+
+  it('项目菜单：已建镜像 → 显示同步/推送，不再显示创建；未建镜像的远程项目 → 仅显示创建', async () => {
+    await renderWithProject(mirrorProject, [], { connections: [mirrorConn] })
+    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    expect(screen.getByRole('menuitem', { name: /同步镜像/ })).toBeDefined()
+    expect(screen.getByRole('menuitem', { name: /推送镜像/ })).toBeDefined()
+    expect(screen.queryByRole('menuitem', { name: /创建本地镜像/ })).toBeNull()
+
+    // 未建镜像的远程项目：开启模式 L 开关时仅「创建本地镜像」
+    cleanup()
+    const remoteNoMirror = makeProject({ id: 'pr2', name: 'RemoteRaw', isGit: true, dir: '/srv/stock/raw', connectionId: 'conn-1' })
+    installCwbMock({ projects: [remoteNoMirror], connections: [mirrorConn] })
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('li[data-project-id="pr2"]')).toBeDefined())
+    fireEvent.click(within(document.querySelector('li[data-project-id="pr2"]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    expect(screen.getByRole('menuitem', { name: /创建本地镜像/ })).toBeDefined()
+    expect(screen.queryByRole('menuitem', { name: /同步镜像/ })).toBeNull()
+  })
+
+  it('同步失败（git 非零退出）→ 镜像错误 toast 浮出 git 诊断；成功码 0 不浮出', async () => {
+    const api = await renderWithProject(mirrorProject, [], { connections: [mirrorConn] })
+    vi.mocked(api.syncProjectMirror).mockResolvedValueOnce({
+      code: 1,
+      output: ' ! [remote rejected] main -> main (working tree not clean)'
+    })
+    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /同步镜像/ }))
+    await waitFor(() => expect(api.syncProjectMirror).toHaveBeenCalledWith('pm'))
+    const toast = await screen.findByTestId('mirror-error-toast')
+    expect(toast.textContent).toContain('[remote rejected]')
+
+    // 成功路径不浮出
+    fireEvent.click(within(toast).getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByTestId('mirror-error-toast')).toBeNull())
+    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /同步镜像/ }))
+    await waitFor(() => expect(api.syncProjectMirror).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    expect(screen.queryByTestId('mirror-error-toast')).toBeNull()
+  })
+
+  it('任务级开发模式段选：默认本机镜像（预置走本机）；切远端主机 → 预置走连接、createTask 带 routeMode', async () => {
+    const api = await renderWithProject(mirrorProject, [], { connections: [mirrorConn] })
+    fireEvent.click(within(document.querySelector('li[data-project-id]') as HTMLElement).getByRole('button', { name: '项目操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建任务' }))
+    const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    await within(dialog).findByTestId('nt-presets')
+    const seg = within(dialog).getByTestId('nt-mode-seg')
+    // 默认模式 L：本机镜像高亮，预置读本机（undefined）——决议⑦
+    expect(within(seg).getByRole('radio', { name: '本机镜像' }).getAttribute('aria-checked')).toBe('true')
+    expect(api.listPresets).toHaveBeenCalledWith(undefined)
+    // 切模式 R：预置重拉走连接作用域 + 提示文案切换
+    fireEvent.click(within(seg).getByRole('radio', { name: '远端主机' }))
+    await waitFor(() => expect(api.listPresets).toHaveBeenCalledWith('conn-1'))
+    expect(within(dialog).getByText(/就地运行/)).toBeDefined()
+    // 创建带任务级 routeMode（路由侧 connectionIdOfTask 据此回远端链路）
+    fireEvent.change(within(dialog).getByPlaceholderText('任务名'), { target: { value: 'rt' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
+    await waitFor(() =>
+      expect(api.createTask).toHaveBeenCalledWith(
+        'pm',
+        'rt',
+        expect.objectContaining({ routeMode: 'remote' })
+      )
+    )
   })
 })

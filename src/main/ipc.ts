@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { EVENT_CHANNELS, IpcChannels } from '../shared/ipc-channels'
-import { translate } from '../shared/i18n'
+import { translate, type MessageKey } from '../shared/i18n'
 import type {
   AnswerConfig,
   AppSettings,
@@ -15,6 +15,9 @@ import type {
   DiffFileEntry,
   HandoffSuggestEvent,
   ClaudeCcSwitchView,
+  ConnectionRecord,
+  MirrorOpResult,
+  MirrorStatusResult,
   NotifyConfig,
   NotifyEventFlags,
   ProjectRecord,
@@ -108,6 +111,19 @@ import { FileTransferManager, type TransferItem } from './file-transfer'
 import { createModelsProbe, type ModelsProbeResult } from './provider-models'
 import { createLocalProxy, type LocalProxyHandle } from './local-proxy'
 import { mainLanguage, setMainLanguage } from './language'
+import {
+  buildGitEnv,
+  createMirror,
+  defaultMirrorRoot,
+  mirrorDirFor,
+  mirrorStatus,
+  MirrorError,
+  pushMirror,
+  syncMirror,
+  type MirrorAuthSpec,
+  type MirrorDeps,
+  type MirrorErrorCode
+} from './git-mirror'
 import { PtyManager, buildNewSessionArgs, buildResumeArgs } from './pty-manager'
 import { TermLocalManager, type TermLocalSession } from './term-local'
 import {
@@ -157,7 +173,8 @@ import {
   ConnectionsStore,
   connectionMessage,
   electronSafeStorage,
-  parseConnectionInput
+  parseConnectionInput,
+  parseForwards
 } from './connections-store'
 import { testConnectionRecord } from './ssh/test-connection'
 import { ConnectionError } from './ssh/errors'
@@ -341,6 +358,10 @@ export function validateProviderInput(lang: 'zh' | 'en', raw: unknown): Provider
 export interface AppContext {
   readonly projects: ProjectStore
   readonly tasks: TaskStore
+  /** v2.8 模式 L：镜像根目录（§14.2；AppContextOptions.mirrorRoot 缺省 defaultMirrorRoot()） */
+  readonly mirrorRoot: string
+  /** v2.8 模式 L：git-mirror 依赖注入缝（whichPlink/homeDir/platform；测试桩） */
+  readonly gitMirrorDeps: MirrorDeps
   /**
    * PTY 后端（S4 路由）：按 task→project.connectionId 分派 Local（PtyManager）/
    * Remote（RemotePtyManager，经 RemotePtyHub per-connection 懒建）——renderer
@@ -422,6 +443,12 @@ export interface AppContext {
    * exec/sftp/forwardOut/forwardIn 经它承载。
    */
   readonly connection: ConnectionManager
+  /** SSH 连接档案存储（createAppContext 与 registerIpcHandlers 共用同一实例） */
+  readonly connections: ConnectionsStore
+  /** 连接是否手动开启了本地镜像开发模式（模式 L；默认关闭） */
+  readonly isLocalMirrorEnabled: (cid: string | undefined) => boolean
+  /** 项目生效的本地镜像目录：仅在所属连接已开启模式 L 且项目已建镜像时返回 */
+  readonly activeMirrorDirOf: (project: ProjectRecord | undefined) => string | undefined
   /**
    * S4 远程 PTY 枢纽：per-connection RemotePtyManager（协议帧驱动的远程 PTY
    * 生命周期）+ hooks 反向转发接线（forwardIn→task-activity 接收端）+ 代理帧
@@ -471,6 +498,13 @@ export interface AppContextOptions {
    * （registerIpcHandlers 无参路径 / 测试 / smoke 可用）。
    */
   desktopNotify?: DesktopNotifyDeps
+  /**
+   * v2.8 模式 L：镜像根目录覆盖（缺省 defaultMirrorRoot()——win=D:\WorkWithAI\mirrors，
+   * 其余=~/WorkWithAI/mirrors；§14.2 约定）。测试注入缝。
+   */
+  mirrorRoot?: string
+  /** v2.8 模式 L：git-mirror 依赖注入缝（whichPlink/homeDir/platform 桩——测试用） */
+  gitMirrorDeps?: MirrorDeps
 }
 
 /** S4 远程任务 settings 落点（VM 侧；4.6=A 单轨——客户端构造+SFTP 写入） */
@@ -794,6 +828,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
   // SSH 远程连接（S1 桩占位 / S2 真实 ssh2 实现——注入缝见 AppContextOptions.connection；
   // 状态/日志事件由组合根 main.ts 经 broadcastConnectionState/broadcastRemoteServerLog 挂钩外送）
   const connection = options.connection ?? new StubConnectionManager()
+  const connectionsStore = new ConnectionsStore(baseDir, electronSafeStorage())
 
   // PTY 输出/退出外送（Local 与 Remote 同源——noteBytes 字节兜底、broadcast、
   // markStatus 终态迁移链路完全一致；远程 task.exit 帧驱动 onExit，H6）
@@ -882,11 +917,36 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       onState: (cid, state) => answerBridgeRef?.handleServerState(cid, state)
     }
   })
+  /** 连接是否手动开启了本地镜像开发模式（模式 L；默认关闭） */
+  const isLocalMirrorEnabled = (cid: string | undefined): boolean => {
+    if (cid === undefined || cid === '') return false
+    const rec = connectionsStore.get(cid)
+    return rec !== undefined && rec.kind !== 'ssh' && rec.localMirrorEnabled === true
+  }
+  /** 项目生效的本地镜像目录：仅在所属连接已开启模式 L 且项目已建镜像时返回 */
+  const activeMirrorDirOf = (project: ProjectRecord | undefined): string | undefined => {
+    if (project === undefined || project.mirrorDir === undefined || project.mirrorDir === '') {
+      return undefined
+    }
+    return isLocalMirrorEnabled(project.connectionId) ? project.mirrorDir : undefined
+  }
+
   /** task→project.connectionId 路由解析（远程=指向 hub 的 per-connection manager） */
   const connectionIdOfTask = (taskId: string): string | undefined => {
     const task = tasks.get(taskId)
     if (task === undefined) return undefined
-    const cid = projects.get(task.projectId)?.connectionId
+    const project = projects.get(task.projectId)
+    if (project === undefined) return undefined
+    // v2.8 模式 L（决议⑦）：仅在连接开启模式 L 且项目已建镜像时默认全链路本地化；
+    // 任务级显式 routeMode='remote'（模式 R）或连接未开启模式 L 时按连接路由。
+    if (activeMirrorDirOf(project) !== undefined) {
+      if (task.routeMode === 'remote') {
+        const rid = project.connectionId
+        return rid !== undefined && rid !== '' ? rid : undefined
+      }
+      return undefined
+    }
+    const cid = project.connectionId
     return cid !== undefined && cid !== '' ? cid : undefined
   }
 
@@ -1427,11 +1487,14 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
 
   async function removeProject(id: string): Promise<void> {
     // 其任务逐个停止并删记录；worktree 保留磁盘，由用户手清（spec 约定）。
-    // S4：远程项目经 hub 定向后端清理（kill=协议 task.kill；本地任务照旧杀树）
-    const remoteCid = projects.get(id)?.connectionId
+    // S4：远程项目经 hub 定向后端清理（kill=协议 task.kill；本地任务照旧杀树）。
+    // v2.8：逐任务路由（connectionIdOfTask）——镜像项目默认本地任务杀本地树，
+    // routeMode='remote' 任务走远端；此前按项目 connectionId 一刀切会漏杀镜像
+    // 项目的本地进程（L1 实测发现的遗留 bug）。
     for (const task of tasks.list(id)) {
-      if (remoteCid !== undefined && remoteCid !== '') {
-        const m = remotePty.managerFor(remoteCid)
+      const cid = connectionIdOfTask(task.id)
+      if (cid !== undefined) {
+        const m = remotePty.managerFor(cid)
         if (m.isRunning(task.id)) m.kill(task.id)
         m.forget(task.id)
       } else {
@@ -1465,8 +1528,15 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     // （claude 裸名，server 侧登录 PATH 解析）、settings SFTP 写 VM、hooks URL 指向
     // VM 侧 forwardIn 转发口、不注入任何 ANTHROPIC_*（3.3=A，providerEnv 不解析）。
     // 远程项目暂不支持 worktree 隔离（本地 git worktree 操作不适用于 VM 路径——S5 域）。
+    // v2.8 模式 L（决议⑦）：镜像项目默认本地链路（cwd=镜像目录、本机预置/provider
+    // 注入链原样生效；worktree 基于镜像目录）；任务级 opts.routeMode='remote'（模式 R，
+    // 用户指令）显式回到远端链路——cwd=远端项目目录。
+    const mirrorDir = activeMirrorDirOf(project)
+    const routeRemote = opts.routeMode === 'remote'
     const remoteCid =
-      project.connectionId !== undefined && project.connectionId !== ''
+      (mirrorDir === undefined || routeRemote) &&
+      project.connectionId !== undefined &&
+      project.connectionId !== ''
         ? project.connectionId
         : undefined
     // P1/P2：默认 claude；codebuddy 本地与远程均走适配器（远程平台 Auth 在 VM 侧完成）
@@ -1492,7 +1562,8 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       (preset.gateway?.baseUrl ?? '') !== ''
         ? preset.id
         : opts.providerId
-    let cwd = project.dir
+    // 模式 L：cwd=镜像目录；模式 R（远程链路）：cwd=远端项目目录
+    let cwd = remoteCid === undefined ? (mirrorDir ?? project.dir) : project.dir
     let worktreePath: string | undefined
     if (opts.isolation === 'worktree') {
       // S5：远程显式拒绝（校验前移——先于任何 worktree 磁盘操作抛出；正式文案 i18n）
@@ -1500,7 +1571,8 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
         throw new Error(translate(mainLanguage(), 'task.errWorktreeRemote'))
       }
       if (!project.isGit) throw new Error(`worktree isolation requires a git project: ${project.dir}`)
-      worktreePath = await worktreeAdd(project.dir, taskId)
+      // v2.8 模式 L：镜像项目基于镜像目录建树（本地 git 仓——worktree 语义原样成立）
+      worktreePath = await worktreeAdd(mirrorDir ?? project.dir, taskId)
       cwd = worktreePath
     }
     // v3.2：epoch+1（作废旧 PTY 迟到 hook）+ 本地合成 idle（绿）——本地/远程同序：
@@ -1594,6 +1666,8 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
       sessionId: taskId,
       cwd,
       ...(worktreePath ? { worktreePath } : {}),
+      // v2.8 任务级模式（仅镜像项目落键——非镜像项目该参本就无意义）
+      ...(mirrorDir !== undefined && routeRemote ? { routeMode: 'remote' as const } : {}),
       ...(opts.skipPermissions ? { skipPermissions: true } : {}),
       ...(permissionMode !== undefined ? { permissionMode } : {}),
       ...(opts.presetId !== undefined && opts.presetId !== '' ? { presetId: opts.presetId } : {}),
@@ -1925,6 +1999,8 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     markQuitting: () => {
       quitting = true
     },
+    mirrorRoot: options.mirrorRoot ?? defaultMirrorRoot(),
+    gitMirrorDeps: options.gitMirrorDeps ?? {},
     providers,
     presets,
     localProxy,
@@ -1948,6 +2024,9 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     fontScanner,
     appUpdate,
     connection,
+    connections: connectionsStore,
+    isLocalMirrorEnabled,
+    activeMirrorDirOf,
     remotePty,
     answer: answerBridge,
     desktopNotify,
@@ -2013,7 +2092,8 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   }
 
   // S2 连接档案存储（S5 起为远程上下文裁定/远端 sudo 密码解析的前置依赖——创建前移）
-  const connectionsStore = new ConnectionsStore(app.getPath('userData'), electronSafeStorage())
+  const connectionsStore = ctx.connections
+  const { isLocalMirrorEnabled, activeMirrorDirOf } = ctx
   /**
    * S5 远程上下文（6.1/6.3/6.5）：「当前默认/最后使用连接」的 main 侧裁定——
    * v1 单服务器无歧义；多档案取第一个已连接者（多于一个时 UI 显式选择归后续迭代，
@@ -2028,6 +2108,135 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   )
   ipcMain.handle(IpcChannels.ProjectsRemove, (_e, id: string) => ctx.removeProject(id))
   ipcMain.handle(IpcChannels.ProjectsRename, (_e, id: string, name: string) => ctx.renameProject(id, name))
+
+  // ── v2.8 模式 L（决议⑦⑧，设计_异地开发调试部署方案 §14）：远程项目本地 git 镜像桥 ──
+  // 凭据缝：ConnectionsStore.revealSecret 只在本机进程内存解密（决议⑦红线——不落盘、
+  // 不进日志、不跨进程传递）。镜像项目任务路由本地化由 connectionIdOfTask 的 mirrorDir
+  // 分支承载（resume/stop/hooks/PTY 路由同判），此处只管镜像生命周期动作。
+  const mirrorAuthOf = (record: ConnectionRecord): MirrorAuthSpec => {
+    const secret = connectionsStore.revealSecret(record)
+    return {
+      host: record.host,
+      port: record.port,
+      user: record.user,
+      // v2.8.0 故障转移：连接未建立/未切换端点 → undefined（主地址语义照旧）。
+      // 可选通道 guard——Stub 连接管理器无 getActiveHost 时为 undefined。
+      ...(ctx.connection.getActiveHost?.(record.id) !== undefined
+        ? { activeHost: ctx.connection.getActiveHost?.(record.id) }
+        : {}),
+      ...(record.authMethod === 'key' && record.keyPath !== undefined ? { keyPath: record.keyPath } : {}),
+      ...(secret.passphrase !== undefined ? { passphrase: secret.passphrase } : {}),
+      ...(secret.password !== undefined ? { password: secret.password } : {})
+    }
+  }
+  /** MirrorError → i18n 文案（git 诊断尾部随 detail 透出）；非 MirrorError 原样上抛。
+   * 返回 never——sync/push handler 的 catch 末尾依赖此类型收口（端点不可达） */
+  const rethrowMirror = (err: unknown): never => {
+    if (!(err instanceof MirrorError)) throw err
+    const key: Record<MirrorErrorCode, MessageKey> = {
+      gitMissing: 'mirror.gitMissing',
+      plinkMissing: 'mirror.plinkMissing',
+      authPassphrase: 'mirror.authPassphrase',
+      dirExists: 'mirror.dirExists',
+      gitFailed: 'mirror.gitFailed'
+    }
+    throw new Error(translate(mainLanguage(), key[err.code], { detail: err.message }))
+  }
+  const requireMirrorProject = (id: unknown): { project: ProjectRecord; cid: string } => {
+    if (typeof id !== 'string' || id === '') throw new Error(`project not found: ${String(id)}`)
+    const project = projects.get(id)
+    if (project === undefined) throw new Error(`project not found: ${id}`)
+    if (project.connectionId === undefined || project.connectionId === '') {
+      throw new Error(translate(mainLanguage(), 'mirror.errLocal'))
+    }
+    if (!isLocalMirrorEnabled(project.connectionId)) {
+      throw new Error(translate(mainLanguage(), 'mirror.errDisabled'))
+    }
+    return { project, cid: project.connectionId }
+  }
+  const requireMirrorDir = (project: ProjectRecord): string => {
+    if (project.mirrorDir === undefined || project.mirrorDir === '') {
+      throw new Error(translate(mainLanguage(), 'mirror.errNotCreated'))
+    }
+    return project.mirrorDir
+  }
+  const requireMirrorAuth = (cid: string): MirrorAuthSpec => {
+    const record = connectionsStore.get(cid)
+    if (record === undefined) throw new Error(connectionMessage(mainLanguage(), 'notFound'))
+    return mirrorAuthOf(record)
+  }
+  const mirrorCreateInFlight = new Map<string, Promise<ProjectRecord>>()
+  ipcMain.handle(IpcChannels.ProjectsMirrorCreate, async (_e, id: unknown): Promise<ProjectRecord> => {
+    const { project, cid } = requireMirrorProject(id)
+    if (project.mirrorDir !== undefined && project.mirrorDir !== '') return project // 幂等
+    const pending = mirrorCreateInFlight.get(project.id)
+    if (pending !== undefined) return pending
+    const run = (async (): Promise<ProjectRecord> => {
+      let dir = mirrorDirFor(ctx.mirrorRoot, project.dir)
+      // 同名远端项目冲突消歧（仅当目标目录已被本应用另一项目占用时加短 id 后缀）
+      if (projects.list().some((p) => p.id !== project.id && p.mirrorDir === dir)) {
+        dir = mirrorDirFor(ctx.mirrorRoot, project.dir, project.id.slice(0, 8))
+      }
+      try {
+        await createMirror({ remotePath: project.dir, spec: requireMirrorAuth(cid), dir, deps: ctx.gitMirrorDeps })
+      } catch (err) {
+        rethrowMirror(err)
+      }
+      // 建镜像前已存在的远端任务保持远端路由（不因 project.mirrorDir 写入而被误判为本机模式 L）
+      tasks.markProjectTasksRemote(project.id)
+      const updated = projects.setMirrorDir(project.id, dir)
+      if (updated === undefined) throw new Error(`project not found: ${project.id}`)
+      return updated
+    })()
+    mirrorCreateInFlight.set(project.id, run)
+    try {
+      return await run
+    } finally {
+      mirrorCreateInFlight.delete(project.id)
+    }
+  })
+  ipcMain.handle(IpcChannels.ProjectsMirrorSync, async (_e, id: unknown): Promise<MirrorOpResult> => {
+    const { project, cid } = requireMirrorProject(id)
+    const dir = requireMirrorDir(project)
+    try {
+      return await syncMirror(dir, requireMirrorAuth(cid), ctx.gitMirrorDeps)
+    } catch (err) {
+      return rethrowMirror(err)
+    }
+  })
+  ipcMain.handle(IpcChannels.ProjectsMirrorPush, async (_e, id: unknown): Promise<MirrorOpResult> => {
+    const { project, cid } = requireMirrorProject(id)
+    const dir = requireMirrorDir(project)
+    try {
+      return await pushMirror(dir, requireMirrorAuth(cid), ctx.gitMirrorDeps)
+    } catch (err) {
+      return rethrowMirror(err)
+    }
+  })
+  // 状态检测（§14 胶囊数据源）：镜像本地层（branch/dirty/ahead/behind）+ 远端检出分支
+  // best-effort（纯 ssh2 exec，不依赖 cwb-server——决议⑦镜像链路零服务端前提；连接
+  // 未连/探测失败静默缺省，胶囊少一段不塌）。远端分支与镜像分支不一致时 UI 提示
+  // 「推送落其他分支」语义由 renderer 组装，main 只回事实。
+  ipcMain.handle(IpcChannels.ProjectsMirrorStatus, async (_e, id: unknown): Promise<MirrorStatusResult> => {
+    const { project, cid } = requireMirrorProject(id)
+    const dir = requireMirrorDir(project)
+    let status
+    try {
+      status = await mirrorStatus(dir, requireMirrorAuth(cid), ctx.gitMirrorDeps)
+    } catch (err) {
+      return rethrowMirror(err)
+    }
+    // 远端检出分支：一条只读 rev-parse，失败即缺省（不镜像任何 MirrorError 语义）
+    let remoteBranch: string | undefined
+    try {
+      const r = await ctx.connection.exec(cid, `git -C ${posixQuote(project.dir)} rev-parse --abbrev-ref HEAD`)
+      const name = r.stdout.trim()
+      if (/^[\w./-]+$/.test(name) && name !== '' && name !== 'HEAD') remoteBranch = name
+    } catch {
+      /* 未连接/执行失败——远端分支缺省（胶囊不显示该段） */
+    }
+    return { status, ...(remoteBranch !== undefined ? { remoteBranch } : {}) }
+  })
   ipcMain.handle(IpcChannels.TasksList, (_e, projectId?: string) => tasks.list(projectId))
   ipcMain.handle(IpcChannels.TasksCreate, (_e, projectId: string, name: string, opts: CreateTaskOptions) =>
     ctx.createTask(projectId, name, opts)
@@ -2156,10 +2365,43 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   )
 
   // ── v2.2.5 Git 管理（IDEA Git 工具窗式；git 自带命令；本地/远程同源 GitRunner）──
-  /** 项目 → GitRunner（支持显式子仓库 repoDir，须位于项目目录内；缺省则要求 project.isGit） */
-  const gitRunnerFor = (projectId: string, repoDir?: unknown): { runner: GitRunner; dir: string } | null => {
+  /**
+   * 镜像项目（模式 L）的网络操作认证 env：GIT_SSH_COMMAND 缝（buildGitEnv）。
+   * 组装失败（档案缺失/plink 未装/passphrase 拒）→ undefined——不带 env 时只读
+   * 操作照常，网络操作（pull/push/fetch）报 git 原生错误，不阻断工作台。
+   */
+  const mirrorGitEnvOf = async (project: ProjectRecord): Promise<Record<string, string> | undefined> => {
+    const cid = project.connectionId
+    if (cid === undefined || cid === '') return undefined
+    const record = connectionsStore.get(cid)
+    if (record === undefined) return undefined
+    try {
+      return await buildGitEnv(mirrorAuthOf(record), ctx.gitMirrorDeps)
+    } catch {
+      return undefined
+    }
+  }
+  /**
+   * 项目 → GitRunner（支持显式子仓库 repoDir，须位于项目目录内；缺省则要求 project.isGit）。
+   * v2.8 模式 L：镜像项目一律走本地镜像仓（工作台/历史/审查全本地——agent 在本机镜像
+   * 开发，远端工作区不是改动现场；origin 仍指 home 仓，pull/push 经认证 env 走系统 git）。
+   */
+  const gitRunnerFor = async (
+    projectId: string,
+    repoDir?: unknown
+  ): Promise<{ runner: GitRunner; dir: string } | null> => {
     const project = projects.get(projectId)
     if (project === undefined) return null
+    const mirrorDir = activeMirrorDirOf(project)
+    if (mirrorDir !== undefined) {
+      let targetDir = mirrorDir
+      if (typeof repoDir === 'string' && repoDir.trim() !== '') {
+        const trimmed = repoDir.trim()
+        if (!isWithinProjectDir(mirrorDir, trimmed)) return null
+        targetDir = trimmed
+      }
+      return { runner: localGitRunner(targetDir, await mirrorGitEnvOf(project)), dir: targetDir }
+    }
     let targetDir = project.dir
     if (typeof repoDir === 'string' && repoDir.trim() !== '') {
       const trimmed = repoDir.trim()
@@ -2182,6 +2424,11 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   ipcMain.handle(IpcChannels.GitListRepos, async (_e, projectId: unknown) => {
     const project = typeof projectId === 'string' ? projects.get(projectId) : undefined
     if (project === undefined) return { ok: false, error: 'git: project not found' }
+    // v2.8 模式 L：镜像项目的仓库清单=本地镜像仓（工作台改动现场在本机）
+    const mirrorDir = activeMirrorDirOf(project)
+    if (mirrorDir !== undefined) {
+      return { ok: true, repos: [{ name: project.name, relPath: '.', dir: mirrorDir }] }
+    }
     if (project.isGit) {
       return { ok: true, repos: [{ name: project.name, relPath: '.', dir: project.dir }] }
     }
@@ -2200,7 +2447,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   })
 
   ipcMain.handle(IpcChannels.GitStatus, async (_e, projectId: unknown, repoDir?: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
+    const g = typeof projectId === 'string' ? await gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     try {
       const current = await gitCurrentBranch(g.runner)
@@ -2211,7 +2458,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   })
 
   ipcMain.handle(IpcChannels.GitLog, async (_e, projectId: unknown, limit: unknown, branch: unknown, repoDir?: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
+    const g = typeof projectId === 'string' ? await gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     const n =
       typeof limit === 'number' && Number.isInteger(limit) && limit >= 10 && limit <= 1000 ? limit : 200
@@ -2229,7 +2476,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   })
 
   ipcMain.handle(IpcChannels.GitCommitDetail, async (_e, projectId: unknown, hash: unknown, repoDir?: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
+    const g = typeof projectId === 'string' ? await gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     if (typeof hash !== 'string' || !isSafeHash(hash)) return { ok: false, error: 'git: invalid hash' }
     try {
@@ -2240,7 +2487,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   })
 
   ipcMain.handle(IpcChannels.GitCommitFileDiff, async (_e, projectId: unknown, hash: unknown, path: unknown, repoDir?: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
+    const g = typeof projectId === 'string' ? await gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     if (typeof hash !== 'string' || !isSafeHash(hash) || typeof path !== 'string' || path === '') {
       return { ok: false, error: 'git: invalid commit-file-diff args' }
@@ -2255,7 +2502,7 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
 
   /** 动作统一分发：逐 op 白名单校验（ref/hash/名称/URL）→ args → 执行 */
   ipcMain.handle(IpcChannels.GitAction, async (_e, projectId: unknown, action: unknown, repoDir?: unknown) => {
-    const g = typeof projectId === 'string' ? gitRunnerFor(projectId, repoDir) : null
+    const g = typeof projectId === 'string' ? await gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     if (typeof action !== 'object' || action === null) return { ok: false, error: 'git: invalid action' }
     const a = action as GitActionPayload
@@ -2491,10 +2738,39 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   // ── v2.0.2 git diff 审查（主区审查模式）────────────────────────────
   // cwd 缺省=项目根；worktree 任务传 worktree 路径（改动在 worktree 工作区）。
   // 远程项目经 connection.exec 执行同一 git 命令（runner 注入，命令面同本地）。
-  const diffRunnerFor = (projectId: string, cwd: string | undefined) => {
+  // v2.8 模式 L：镜像项目走本地镜像仓（cwd=镜像目录或镜像 worktree——改动现场在
+  // 本机；此前按项目 connectionId 一刀切会把本地路径发到远端执行，必然失败）。
+  const diffRunnerFor = async (projectId: string, cwd: string | undefined) => {
     const project = projects.get(projectId)
     if (!project) throw new Error(translate(mainLanguage(), 'conn.proj.dirMissing', { dir: projectId }))
-    const dir = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : project.dir
+    const mirrorDir = activeMirrorDirOf(project)
+    const trimmed = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : undefined
+    const isTaskWorktree = (dir: string): boolean =>
+      tasks.list(project.id).some((t) => t.worktreePath !== undefined && t.worktreePath === dir)
+    if (mirrorDir !== undefined) {
+      if (trimmed === undefined) {
+        return { dir: mirrorDir, runner: localGitRunner(mirrorDir, await mirrorGitEnvOf(project)) }
+      }
+      if (isWithinProjectDir(mirrorDir, trimmed) || isTaskWorktree(trimmed)) {
+        return { dir: trimmed, runner: localGitRunner(trimmed, await mirrorGitEnvOf(project)) }
+      }
+      // 镜像项目上的模式 R（routeMode='remote'）任务：cwd 为远端项目路径 → 走远端 runner
+      if (
+        project.connectionId !== undefined &&
+        project.connectionId !== '' &&
+        isWithinProjectDir(project.dir, trimmed)
+      ) {
+        return {
+          dir: trimmed,
+          runner: remoteGitRunner(trimmed, (cmd) => ctx.connection.exec(project.connectionId!, cmd))
+        }
+      }
+      throw new Error('diff: cwd outside project')
+    }
+    const dir = trimmed ?? project.dir
+    if (trimmed !== undefined && !isWithinProjectDir(project.dir, trimmed) && !isTaskWorktree(trimmed)) {
+      throw new Error('diff: cwd outside project')
+    }
     if (project.connectionId !== undefined) {
       return {
         dir,
@@ -2503,17 +2779,17 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     }
     return { dir, runner: localGitRunner(dir) }
   }
-  ipcMain.handle(IpcChannels.DiffList, (_e, projectId: string, cwd?: string) => {
-    const { runner } = diffRunnerFor(projectId, cwd)
+  ipcMain.handle(IpcChannels.DiffList, async (_e, projectId: string, cwd?: string) => {
+    const { runner } = await diffRunnerFor(projectId, cwd)
     return getDiffList(runner)
   })
   ipcMain.handle(
     IpcChannels.DiffFile,
-    (_e, projectId: string, cwd: string, path: string, status: DiffFileEntry['status'] = 'M') => {
+    async (_e, projectId: string, cwd: string, path: string, status: DiffFileEntry['status'] = 'M') => {
       if (typeof cwd !== 'string' || typeof path !== 'string' || path === '') {
         throw new Error('diff: invalid args')
       }
-      const { runner } = diffRunnerFor(projectId, cwd)
+      const { runner } = await diffRunnerFor(projectId, cwd)
       // 状态字母由 renderer 清单带过（详情透传展示；未跟踪文件 UI 层不请求详情）
       return getDiffFile(runner, path, status)
     }
@@ -4119,6 +4395,9 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
     // v2.2.4（用户实测 2026-11-23）：纯 SSH 连接（kind='ssh'）跳过 server 健康检查——
     // 纯 SSH=裸 shell+SFTP 面板，不依赖 cwb-server；此前无分流，连未装 server 的机器
     // 必弹安装确认窗（S4 早于 v2.1.0 纯 SSH 落地，互不知晓）
+    // v2.7.0：connect() 内部已对账恢复档案转发规则（restoreForwards await）——就绪即广播清单，
+    // 面板无需轮询（broadcastForwards 声明在下方，处理器运行时已初始化）
+    broadcastForwards(id)
     if (connectionsStore.get(id)?.kind === 'ssh') return
     // S4 健康检查（SSH 已通前提下）：不可达 → needInstall token 错误（见上方注释）
     await ctx.remotePty.ensureConnected(id)
@@ -4130,6 +4409,52 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
       throw new Error(connectionMessage(mainLanguage(), 'shape'))
     }
     return ctx.connection.disconnect(id)
+  })
+  // ── v2.7.0 端口转发面板（§9.1；决议④）──────────────────────────────
+  // 规则存储面=ConnectionsSave（随档案持久化）；此组为运行时监听面（apply/remove/
+  // list）。apply 后广播 cwb:event:forwards-changed（面板实时刷新）；remove 幂等。
+  // 白名单双防线：renderer 规则经 parseForwards 复验 + manager assertLoopbackRemote。
+  const broadcastForwards = (connectionId: string): void => {
+    void ctx.connection
+      .listPortForwards?.(connectionId)
+      .then((forwards) =>
+        broadcastEvent(IpcChannels.ForwardsChanged, { connectionId, forwards })
+      )
+      .catch(() => undefined)
+  }
+  ipcMain.handle(IpcChannels.ForwardsList, (_e, connectionId: unknown) => {
+    if (typeof connectionId !== 'string' || connectionId === '') return []
+    return ctx.connection.listPortForwards?.(connectionId) ?? []
+  })
+  ipcMain.handle(IpcChannels.ForwardsApply, (_e, connectionId: unknown, raw: unknown) => {
+    if (typeof connectionId !== 'string' || connectionId === '') {
+      throw new Error(connectionMessage(mainLanguage(), 'shape'))
+    }
+    if (ctx.connection.applyPortForward === undefined) {
+      throw new Error(connectionMessage(mainLanguage(), 'forwardUnavailable'))
+    }
+    // 单规则复验（renderer 传入不可信：白名单/端口范围/形状与存储同口收紧）；
+    // id 缺失时分配 uuid（与档案保存的规则 id 一致化由调用方先存档案保证）
+    const forwards = parseForwards([raw], (k) => connectionMessage(mainLanguage(), k))
+    const rule = forwards?.[0]
+    if (rule === undefined) throw new Error(connectionMessage(mainLanguage(), 'forwardShape'))
+    return ctx.connection
+      .applyPortForward(connectionId, rule)
+      .then((localPort) => {
+        broadcastForwards(connectionId)
+        return localPort
+      })
+  })
+  ipcMain.handle(IpcChannels.ForwardsRemove, (_e, connectionId: unknown, ruleId: unknown) => {
+    if (typeof connectionId !== 'string' || connectionId === '' || typeof ruleId !== 'string') {
+      throw new Error(connectionMessage(mainLanguage(), 'shape'))
+    }
+    if (ctx.connection.removePortForward === undefined) {
+      throw new Error(connectionMessage(mainLanguage(), 'forwardUnavailable'))
+    }
+    return ctx.connection.removePortForward(connectionId, ruleId).then(() => {
+      broadcastForwards(connectionId)
+    })
   })
   // S2：SFTP 目录浏览（3.1=C 注册对话框；payload {connectionId, path?}；缺省=远端 home）
   ipcMain.handle(IpcChannels.SftpBrowse, (_e, connectionId: unknown, path?: unknown) => {

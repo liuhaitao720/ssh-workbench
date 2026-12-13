@@ -7,7 +7,7 @@ import type {
   GitRepoEntry,
   GitRepoStatus
 } from '../../../shared/types'
-import { useAppStore } from '../store'
+import { activeMirrorDirOf, useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { DiffReview } from './DiffReview'
 import { SidebarMenu } from './SidebarMenu'
@@ -46,6 +46,7 @@ function relTime(iso: string, now = new Date()): string {
 export function GitFrame() {
   const t = useI18n()
   const projects = useAppStore((s) => s.projects)
+  const connections = useAppStore((s) => s.connections)
   const reviewState = useAppStore((s) => s.reviewState)
   const reviewActive = useAppStore((s) => s.reviewActive)
   const gitPanel = useAppStore((s) => s.gitPanel)
@@ -57,6 +58,7 @@ export function GitFrame() {
 
   const projectId = gitPanel?.projectId ?? reviewState?.projectId ?? null
   const project = projectId !== null ? projects.find((p) => p.id === projectId) : undefined
+  const activeMirrorDir = activeMirrorDirOf(connections, project)
   const mode: 'worktree' | 'history' = reviewActive ? 'worktree' : 'history'
 
   /** 多仓库项目（如非 git 容器目录）下的子仓库清单与当前选中仓库 */
@@ -84,8 +86,10 @@ export function GitFrame() {
       return
     }
     if (project.isGit) {
-      setRepos([{ name: project.name, relPath: '.', dir: project.dir }])
-      setSelectedRepoDir(project.dir)
+      // v2.8 模式 L：仅在连接开启模式 L 且已建镜像时走本地镜像仓
+      const repoDir = activeMirrorDir ?? project.dir
+      setRepos([{ name: project.name, relPath: '.', dir: repoDir }])
+      setSelectedRepoDir(repoDir)
       setReposLoading(false)
       setReposError('')
       return
@@ -122,7 +126,7 @@ export function GitFrame() {
     return () => {
       cancelled = true
     }
-  }, [projectId, project?.isGit, project?.dir, project?.name])
+  }, [projectId, project?.isGit, project?.dir, project?.name, activeMirrorDir])
 
   const repoArg =
     project !== undefined && selectedRepoDir !== null && selectedRepoDir !== project.dir

@@ -645,8 +645,15 @@ describe('项目行右键菜单（4.21 / 4.22 / 4.23）', () => {
     // 在项目名上右键（冒泡到行）：出的是同一个项目菜单
     const menu = contextMenuOn(projectNode('pr').querySelector('.project-main') as HTMLElement)
     expect(entries(menu)).toEqual(more)
-    // 阳性对照：项集确实是这个（远程 git 项目的条件项都在），不是两边都空着的「一致」
-    expect(more).toEqual(['新建任务', 'Git 管理…', '在 SSH 终端中打开', '重命名', '-', '移除'])
+    // 阳性对照：项集确实是这个（默认关闭本地镜像开关，故不显示「创建本地镜像」）
+    expect(more).toEqual([
+      '新建任务',
+      'Git 管理…',
+      '在 SSH 终端中打开',
+      '重命名',
+      '-',
+      '移除'
+    ])
 
     fireEvent.click(within(menu).getByRole('menuitem', { name: '重命名' }))
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())

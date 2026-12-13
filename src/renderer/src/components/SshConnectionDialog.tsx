@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ConnectionRecord } from '../../../shared/types'
+import type { ConnectionRecord, PortForwardRule } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { useEscapeClose } from '../hooks/useEscapeClose'
+import { ForwardsEditor } from './ForwardsEditor'
 
 /**
  * v2.1.2 ①：新建/编辑「纯 SSH 连接」对话框（SSH 视图专属；kind 恒 'ssh'）。
@@ -47,6 +48,8 @@ export function SshConnectionDialog({
   const [keyPath, setKeyPath] = useState(initial?.keyPath ?? '')
   /** v2.1.6 连接分组（目录）：空=未分组（选择器须回稳定引用——数组每次新建会死循环） */
   const [group, setGroup] = useState(initial?.group ?? '')
+  /** v2.7.0 端口转发规则（§9.1）：随档案持久化；删到空=等效清除（save 全量替换语义） */
+  const [forwards, setForwards] = useState<PortForwardRule[]>(initial?.forwards ?? [])
   const allConnections = useAppStore((s) => s.connections)
   const knownGroups: string[] = []
   for (const c of allConnections) {
@@ -127,6 +130,7 @@ export function SshConnectionDialog({
       authMethod,
       ...(authMethod === 'key' ? { keyPath: keyPath.trim() } : {}),
       ...(group.trim() !== '' ? { group: group.trim().slice(0, 40) } : {}),
+      ...(forwards.length > 0 ? { forwards } : {}),
       // 明文仅经 IPC 单程传递（main 侧读取后即刻 safeStorage 加密）；留空=保持原值
       ...(password !== '' ? { password } : {}),
       createdAt: initial?.createdAt ?? new Date().toISOString(),
@@ -353,6 +357,8 @@ export function SshConnectionDialog({
               </div>
             </div>
           )}
+          {/* v2.7.0 端口转发（§9.1）：档案级规则编辑，随连接自动恢复 */}
+          <ForwardsEditor forwards={forwards} onChange={setForwards} />
         </div>
         {saveError !== '' && <p className="inline-error">{saveError}</p>}
         <div className="dialog-actions">

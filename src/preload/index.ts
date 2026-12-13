@@ -18,8 +18,11 @@ import type {
   ClaudeCcSwitchView,
   DiffFileDetail,
   DiffListResult,
+  ForwardsChangedEvent,
   HandoffSuggestEvent,
   LocalProxyStatus,
+  MirrorOpResult,
+  MirrorStatusResult,
   NotifyConfig,
   NotifyEventFlags,
   NotifyFailedEvent,
@@ -51,6 +54,7 @@ import type {
   TaskAttentionEvent,
   ProjectRecord,
   PtyDataEvent,
+  PortForwardStatus,
   TaskRecord,
   TaskUpdateEvent,
   TransferItem,
@@ -73,6 +77,15 @@ const api: CWBApi = {
   removeProject: (id) => ipcRenderer.invoke(IpcChannels.ProjectsRemove, id) as Promise<void>,
   renameProject: (id, name) =>
     ipcRenderer.invoke(IpcChannels.ProjectsRename, id, name) as Promise<ProjectRecord>,
+  // v2.8 模式 L：远程项目本地 git 镜像桥（§14；认证缝在 main 侧 revealSecret）
+  createProjectMirror: (id) =>
+    ipcRenderer.invoke(IpcChannels.ProjectsMirrorCreate, id) as Promise<ProjectRecord>,
+  syncProjectMirror: (id) =>
+    ipcRenderer.invoke(IpcChannels.ProjectsMirrorSync, id) as Promise<MirrorOpResult>,
+  pushProjectMirror: (id) =>
+    ipcRenderer.invoke(IpcChannels.ProjectsMirrorPush, id) as Promise<MirrorOpResult>,
+  projectMirrorStatus: (id) =>
+    ipcRenderer.invoke(IpcChannels.ProjectsMirrorStatus, id) as Promise<MirrorStatusResult>,
   // tasks
   listTasks: (projectId) => ipcRenderer.invoke(IpcChannels.TasksList, projectId) as Promise<TaskRecord[]>,
   createTask: (projectId, name, opts) =>
@@ -400,6 +413,26 @@ const api: CWBApi = {
     ipcRenderer.invoke(IpcChannels.RemoteProxyStart, connectionId) as Promise<RemoteProxyStatus>,
   stopRemoteProxy: (connectionId) =>
     ipcRenderer.invoke(IpcChannels.RemoteProxyStop, connectionId) as Promise<RemoteProxyStatus>,
+  // v2.7.0 端口转发面板（§9.1）：运行时监听面（存储随 saveConnection 走档案）
+  listPortForwards: (connectionId) =>
+    ipcRenderer.invoke(IpcChannels.ForwardsList, connectionId) as Promise<PortForwardStatus[]>,
+  applyPortForward: (connectionId, rule) =>
+    ipcRenderer.invoke(
+      IpcChannels.ForwardsApply,
+      connectionId,
+      rule
+    ) as Promise<number>,
+  removePortForward: (connectionId, ruleId) =>
+    ipcRenderer.invoke(
+      IpcChannels.ForwardsRemove,
+      connectionId,
+      ruleId
+    ) as Promise<void>,
+  onForwardsChanged: (cb) => {
+    const listener = (_e: unknown, ev: ForwardsChangedEvent): void => cb(ev)
+    ipcRenderer.on(IpcChannels.ForwardsChanged, listener as never)
+    return () => ipcRenderer.removeListener(IpcChannels.ForwardsChanged, listener as never)
+  },
   /** v2.0 拖拽文件 → 本机绝对路径（Electron 44 File.path 已废——webUtils 官方口） */
   openLocalPath: (target) =>
     ipcRenderer.invoke(IpcChannels.ShellOpenPath, target) as Promise<{ ok: boolean; error?: string }>,

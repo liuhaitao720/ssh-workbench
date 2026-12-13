@@ -80,6 +80,24 @@ export class ProjectStore {
     return all[idx]
   }
 
+  /**
+   * v2.8 模式 L：设置/清除本地镜像目录（mirrorDir=undefined 即清除该键——镜像删除
+   * 走手动清目录 + 本口复位）。不存在返回 undefined（由调用方决定报错语义）。
+   */
+  setMirrorDir(id: string, mirrorDir: string | undefined): ProjectRecord | undefined {
+    const all = this.load()
+    const idx = all.findIndex((p) => p.id === id)
+    if (idx < 0) return undefined
+    if (mirrorDir !== undefined) {
+      all[idx] = { ...all[idx]!, mirrorDir }
+    } else {
+      const { mirrorDir: _dropped, ...rest } = all[idx]!
+      all[idx] = rest
+    }
+    this.save(all)
+    return all[idx]
+  }
+
   private load(): ProjectRecord[] {
     try {
       const parsed: unknown = JSON.parse(readFileSync(this.file, 'utf8'))

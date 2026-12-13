@@ -2,8 +2,11 @@ import { createServer as createNetServer, type AddressInfo, type Socket } from '
 import { Client, type Channel, type SFTPWrapper, type Stats } from 'ssh2'
 import type { Language } from '../../shared/i18n'
 import type {
+  ConnectionRecord,
   ConnectionRuntimeState,
   ConnectionStateChangedEvent,
+  PortForwardRule,
+  PortForwardStatus,
   RemoteServerLogEvent,
   SftpBrowseResult
 } from '../../shared/types'
@@ -35,6 +38,23 @@ import { BLOCKING_CHECK_IDS, runSelfCheck } from './self-check'
 /** 5.7=A 退避序列（ms；封顶后无限重试） */
 const DEFAULT_BACKOFF_SCHEDULE_MS = [1_000, 2_000, 5_000, 10_000]
 
+/**
+ * v2.8.0 拨号候选序列（2026-12-13 用户需求：Tailscale 主链路不通时切 IPv6——
+ * 一条档案多个连接参数）：[主地址, ...alternateHosts] 保序去重。
+ * 主地址恒为首候选——每次建立（含重连循环）都从主地址重新试起，主链路恢复后
+ * 自动回切；去重兜住「备选地址手填了主地址」的档案。
+ */
+export function sshEndpointCandidatesOf(
+  record: Pick<ConnectionRecord, 'host' | 'alternateHosts'>
+): string[] {
+  const out = [record.host]
+  for (const h of record.alternateHosts ?? []) {
+    const t = h.trim()
+    if (t !== '' && !out.includes(t)) out.push(t)
+  }
+  return out
+}
+
 export interface RealConnectionManagerOptions extends SshClientTuning {
   store: ConnectionsStore
   language: () => Language
@@ -60,8 +80,22 @@ interface ConnEntry {
   forwardIns: Map<number, (stream: NodeJS.ReadWriteStream) => void>
   /** 当前 client 上已向 server 侧登记的 remotePort（新 client 重置，防重复 forwardIn） */
   forwardInPorts: Set<number>
-  /** forwardOut 本地监听（意外断链保留——重连后恢复转发；disconnect 时关闭） */
-  forwardOutServers: Set<{ server: import('node:net').Server }>
+  /** forwardOut 本地监听（意外断链保留——重连后恢复转发；disconnect 时关闭）。ruleId=档案规则监听（v2.7.0） */
+  forwardOutServers: Set<{ server: import('node:net').Server; ruleId?: string }>
+  /** v2.7.0 档案转发规则跟踪：rule.id → 监听（重连对账 restoreForwards / 面板 listPortForwards） */
+  forwardRules: Map<string, TrackedForward>
+  /**
+   * v2.8.0 故障转移后实际生效的拨号地址（=record.host 时保持 undefined）。
+   * 每次建立尝试重新决策（主地址恒为首候选——主链路恢复自动回切）；
+   * disconnect() 清除。getActiveHost 通道供镜像 GIT_SSH_COMMAND 改拨。
+   */
+  activeHost?: string
+}
+
+/** v2.7.0 已应用转发规则的运行时跟踪（监听存活于 entry，重连保留、disconnect 全撤） */
+interface TrackedForward {
+  rule: PortForwardRule
+  server: import('node:net').Server
 }
 
 export class RealConnectionManager implements ConnectionManager {
@@ -123,6 +157,7 @@ export class RealConnectionManager implements ConnectionManager {
     entry.forwardInPorts.clear()
     for (const { server } of entry.forwardOutServers) this.closeServer(server)
     entry.forwardOutServers.clear()
+    entry.forwardRules.clear() // 规则监听随断开全撤（下次 connect 由 restoreForwards 重建）
     if (client !== null) {
       try {
         client.end()
@@ -131,11 +166,17 @@ export class RealConnectionManager implements ConnectionManager {
       }
     }
     if (entry.state !== 'offline') this.setState(entry, 'offline') // 幂等：已 offline 不重播事件
+    entry.activeHost = undefined // 故障转移端点随断开清除（下次连接从主地址重试）
     this.log(entry.id, 'info', 'disconnected by user (remote task sessions kept alive, 5.9=b)')
   }
 
   getState(connectionId: string): ConnectionRuntimeState {
     return this.entries.get(connectionId)?.state ?? 'offline'
+  }
+
+  /** v2.8.0 故障转移生效地址（未故障转移/未建立 → undefined=主地址语义） */
+  getActiveHost(connectionId: string): string | undefined {
+    return this.entries.get(connectionId)?.activeHost
   }
 
   async exec(connectionId: string, command: string, opts?: { cwd?: string }): Promise<SshExecResult> {
@@ -186,27 +227,8 @@ export class RealConnectionManager implements ConnectionManager {
   async forwardOut(connectionId: string, remoteHost: string, remotePort: number): Promise<number> {
     await this.connect(connectionId) // 懒连接（S4 cwb-server WS 隧道锚点）
     const entry = this.requireLiveEntry(connectionId)
-    const server = createNetServer((sock: Socket) => {
-      const client = entry.client
-      if (client === null) {
-        sock.destroy()
-        return
-      }
-      client.forwardOut('127.0.0.1', 0, remoteHost, remotePort, (err, stream) => {
-        if (err != null) {
-          sock.destroy()
-          return
-        }
-        sock.pipe(stream)
-        stream.pipe(sock)
-        const done = (): void => {
-          stream.destroy()
-          sock.destroy()
-        }
-        sock.on('close', done)
-        stream.on('close', done)
-      })
-    })
+    this.assertLoopbackRemote(remoteHost) // 决议④：白名单代码强制（此前仅约定，API 不校验）
+    const server = this.createTunnelServer(entry, remoteHost, remotePort)
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
       server.listen(0, '127.0.0.1', () => resolve())
@@ -215,6 +237,41 @@ export class RealConnectionManager implements ConnectionManager {
     const port = (server.address() as AddressInfo).port
     this.log(connectionId, 'info', `forwardOut local 127.0.0.1:${port} -> ${remoteHost}:${remotePort}`)
     return port
+  }
+
+  // ── v2.7.0 端口转发面板（§9.1；档案级规则的运行时面，S1 契约 shell? 同款可选能力）──
+
+  async applyPortForward(connectionId: string, rule: PortForwardRule): Promise<number> {
+    await this.connect(connectionId) // 懒连接（2.5=a；已连接幂等返回）
+    const entry = this.requireLiveEntry(connectionId)
+    return this.applyForwardRule(entry, rule)
+  }
+
+  /** 幂等（规则不存在/连接从未建立=无监听可撤，静默返回）；存储侧删除由 ConnectionsSave 负责 */
+  async removePortForward(connectionId: string, ruleId: string): Promise<void> {
+    const entry = this.entries.get(connectionId)
+    if (entry === undefined) return
+    const tracked = entry.forwardRules.get(ruleId)
+    if (tracked === undefined) return
+    this.removeTrackedForward(entry, tracked)
+    this.log(
+      connectionId,
+      'info',
+      `forward rule removed: local 127.0.0.1:${tracked.rule.localPort} -> ${tracked.rule.remoteHost}:${tracked.rule.remotePort}`
+    )
+  }
+
+  async listPortForwards(connectionId: string): Promise<PortForwardStatus[]> {
+    const entry = this.entries.get(connectionId)
+    if (entry === undefined) return []
+    const active = entry.client !== null
+    return [...entry.forwardRules.values()].map(({ rule }) => ({
+      ruleId: rule.id,
+      localPort: rule.localPort,
+      remoteHost: rule.remoteHost,
+      remotePort: rule.remotePort,
+      active
+    }))
   }
 
   /**
@@ -260,7 +317,7 @@ export class RealConnectionManager implements ConnectionManager {
    */
   private async runEstablish(
     entry: ConnEntry,
-    record: import('../../shared/types').ConnectionRecord,
+    record: ConnectionRecord,
     mode: { reschedule: boolean; propagate: boolean }
   ): Promise<void> {
     const lang = this.language()
@@ -269,7 +326,45 @@ export class RealConnectionManager implements ConnectionManager {
       let opened: OpenedSshClient | null = null
       try {
         const secret = this.store.revealSecret(record)
-        opened = await openSshClient(record, secret, { language: this.language, ...this.tuning })
+        // v2.8.0 多端点拨号（2026-12-13 用户需求：主链路不通时依序试备选地址，
+        // 一条档案多个连接参数）：候选=[host, ...alternateHosts] 逐个试拨，赢者记
+        // entry.activeHost（getActiveHost 通道→镜像 GIT_SSH_COMMAND HostKeyAlias
+        // 改拨——origin URL 保持主地址，known_hosts 身份稳定，镜像永不重克隆）。
+        // TOFU 类致命错误（hostKeyConfirm/hostKeyChanged/凭据）不故障转移——指纹
+        // 锁定与凭据问题换接口无解，必须原样上抛给用户；可拨通类错误（refused/
+        // timeout/auth/unavailable）才逐候选继续。全部失败=抛主地址的错误（首个）。
+        const candidates = sshEndpointCandidatesOf(record)
+        let firstError: ConnectionError | null = null
+        for (const candidate of candidates) {
+          try {
+            opened = await openSshClient(record, secret, {
+              language: this.language,
+              ...this.tuning,
+              hostOverride: candidate
+            })
+            if (candidate !== record.host) {
+              entry.activeHost = candidate
+              this.log(
+                entry.id,
+                'warn',
+                `endpoint failover: primary ${record.host} unreachable → using ${candidate}`
+              )
+            } else {
+              entry.activeHost = undefined
+            }
+            break
+          } catch (err) {
+            opened = null
+            const cerr = err instanceof ConnectionError ? err : mapSshError(err, this.language())
+            if (isFatalConnectionError(cerr.kind)) throw cerr
+            if (firstError === null) firstError = cerr
+            this.log(entry.id, 'warn', `endpoint ${candidate} unreachable (${cerr.kind}); trying next candidate`)
+            if (!entry.wantConnected) break // 拨号中途用户断开：不再试下一候选
+          }
+        }
+        if (opened === null) {
+          throw firstError ?? new ConnectionError('invalid', lang)
+        }
         if (!entry.wantConnected) {
           opened.client.end()
           this.setState(entry, 'offline')
@@ -283,6 +378,7 @@ export class RealConnectionManager implements ConnectionManager {
           entry.attempt = 0
           entry.loopActive = false
           this.setState(entry, 'connected')
+          await this.restoreForwards(entry) // 档案转发规则对账恢复（失败逐条 warn 不阻断）
           return
         }
         const checks = await runSelfCheck((command) => execOnClient(opened!.client, command, lang))
@@ -305,9 +401,10 @@ export class RealConnectionManager implements ConnectionManager {
         this.log(
           entry.id,
           'info',
-          `connected ${record.host}:${record.port} as ${record.user} (host key ${opened.fingerprint})`
+          `connected ${entry.activeHost ?? record.host}:${record.port} as ${record.user} (host key ${opened.fingerprint})`
         )
         await this.replayForwardIns(entry) // 失败不阻断连接（log 降级）
+        await this.restoreForwards(entry) // 档案转发规则对账恢复（失败逐条 warn 不阻断）
       } catch (err) {
         try {
           opened?.client.end()
@@ -457,6 +554,129 @@ export class RealConnectionManager implements ConnectionManager {
     return entry.state === 'connected'
   }
 
+  // ── v2.7.0 转发规则内部面 ─────────────────────────────────────────────
+
+  /** 决议④回环白名单：转发目标仅 127.0.0.1（防面板被当跳板触达远端局域网其他主机） */
+  private assertLoopbackRemote(remoteHost: string): void {
+    if (remoteHost !== '127.0.0.1') {
+      throw new ConnectionError('forwardForbidden', this.language(), { detail: remoteHost })
+    }
+  }
+
+  /** 本地→远端隧道监听工厂（forwardOut 临时端口与规则固定端口共用；sock 桥接 SSH 通道） */
+  private createTunnelServer(
+    entry: ConnEntry,
+    remoteHost: string,
+    remotePort: number
+  ): import('node:net').Server {
+    return createNetServer((sock: Socket) => {
+      const client = entry.client
+      if (client === null) {
+        sock.destroy()
+        return
+      }
+      client.forwardOut('127.0.0.1', 0, remoteHost, remotePort, (err, stream) => {
+        if (err != null) {
+          sock.destroy()
+          return
+        }
+        sock.pipe(stream)
+        stream.pipe(sock)
+        const done = (): void => {
+          stream.destroy()
+          sock.destroy()
+        }
+        sock.on('close', done)
+        stream.on('close', done)
+      })
+    })
+  }
+
+  /** 规则应用核心（applyPortForward 与连接恢复共用；entry 须已在线）。同 id 幂等返回既有端口 */
+  private async applyForwardRule(entry: ConnEntry, rule: PortForwardRule): Promise<number> {
+    this.assertLoopbackRemote(rule.remoteHost)
+    const existing = entry.forwardRules.get(rule.id)
+    if (existing !== undefined) return existing.rule.localPort
+    const server = this.createTunnelServer(entry, rule.remoteHost, rule.remotePort)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(rule.localPort, '127.0.0.1', () => resolve())
+      })
+    } catch (err) {
+      try {
+        server.close()
+      } catch {
+        /* noop */
+      }
+      const msg = err instanceof Error ? err.message : String(err)
+      if (/EADDRINUSE|EACCES/.test(msg)) {
+        throw new ConnectionError('forwardPortBusy', this.language(), {
+          detail: `127.0.0.1:${rule.localPort}`
+        })
+      }
+      throw new ConnectionError('unavailable', this.language(), { detail: msg })
+    }
+    entry.forwardOutServers.add({ server, ruleId: rule.id })
+    entry.forwardRules.set(rule.id, { rule, server })
+    this.log(
+      entry.id,
+      'info',
+      `forward rule applied: local 127.0.0.1:${rule.localPort} -> ${rule.remoteHost}:${rule.remotePort}`
+    )
+    return rule.localPort
+  }
+
+  /**
+   * 连接建立成功后的档案规则对账恢复（两条 connected 出口共用；失败逐条 warn
+   * 不阻断连接——replayForwardIns 同语义）。对账语义：启用且未跟踪 → 建监听；
+   * 同 id 参数变化 → 撤旧建新；停用/档案已删仍跟踪 → 撤监听；端口被外部进程
+   * 占用等失败仅告警跳过。重连场景监听保留（forwardOutServers 不撤），未变化
+   * 规则零操作。
+   */
+  private async restoreForwards(entry: ConnEntry): Promise<void> {
+    const rules = this.store.get(entry.id)?.forwards ?? []
+    const seen = new Set<string>()
+    for (const rule of rules) {
+      seen.add(rule.id)
+      const tracked = entry.forwardRules.get(rule.id)
+      const unchanged =
+        tracked !== undefined &&
+        tracked.rule.localPort === rule.localPort &&
+        tracked.rule.remoteHost === rule.remoteHost &&
+        tracked.rule.remotePort === rule.remotePort
+      if (tracked !== undefined && (!rule.enabled || !unchanged)) {
+        this.removeTrackedForward(entry, tracked)
+      }
+      if (!rule.enabled || entry.forwardRules.has(rule.id)) continue
+      try {
+        await this.applyForwardRule(entry, rule)
+      } catch (err) {
+        this.log(
+          entry.id,
+          'warn',
+          `forward rule restore failed (${rule.id}): ${err instanceof Error ? err.message : String(err)}`
+        )
+      }
+    }
+    // 档案里已删除的规则：撤销残留监听（编辑流一般经 removePortForward，此处对账兜底）
+    for (const tracked of [...entry.forwardRules.values()]) {
+      if (!seen.has(tracked.rule.id)) this.removeTrackedForward(entry, tracked)
+    }
+  }
+
+  /** 撤单条规则监听（forwardRules + forwardOutServers 双账本一致性） */
+  private removeTrackedForward(entry: ConnEntry, tracked: TrackedForward): void {
+    entry.forwardRules.delete(tracked.rule.id)
+    for (const s of entry.forwardOutServers) {
+      if (s.ruleId === tracked.rule.id) {
+        entry.forwardOutServers.delete(s)
+        break
+      }
+    }
+    this.closeServer(tracked.server)
+  }
+
   private ensureEntry(id: string): ConnEntry {
     let entry = this.entries.get(id)
     if (entry === undefined) {
@@ -473,7 +693,8 @@ export class RealConnectionManager implements ConnectionManager {
         establishing: null,
         forwardIns: new Map(),
         forwardInPorts: new Set(),
-        forwardOutServers: new Set()
+        forwardOutServers: new Set(),
+        forwardRules: new Map()
       }
       this.entries.set(id, entry)
     }

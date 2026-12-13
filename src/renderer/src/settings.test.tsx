@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { CwbApiMock } from './test-helpers'
 import { App } from './App'
+import { SettingsDialog } from './components/SettingsDialog'
 import { terminalCache } from './components/TerminalPanel'
 import { FONT_FAMILY_WHITELIST, isFontFamily, isFontInstalled, loadFontFamily } from './font-family'
 import { installCwbMock, makeConnection, makeProject, makeTask } from './test-helpers'
@@ -54,6 +55,89 @@ afterEach(() => {
   cleanup()
   for (const t of terminalCache.values()) t.dispose()
   terminalCache.clear()
+})
+
+// ── v2.8 左栏 server 摘要与右栏状态卡同源（cwb-server 进程探活，非 SSH 连接态）──
+// 2026-12-13 用户报告：home 模式 L（SSH 通、cwb-server 按设计未装）左「已连接」
+// 右「未运行或不可达」自相矛盾。直渲 SettingsDialog（远程作用域）分别断言
+// server 跑/不跑两种探活结果下左栏摘要与右栏卡口径一致。
+describe('设置左栏 cwb-server 摘要（与状态卡同源探活）', () => {
+  const homeConn = makeConnection({ id: 'c-home', name: 'home', kind: 'dev' })
+
+  function mountRemoteScope(): void {
+    useAppStore.setState({
+      settingsScope: 'c-home',
+      settingsOpen: true,
+      settingsOpenSection: 'server',
+      connections: [homeConn],
+      connectionStates: { 'c-home': { state: 'connected' } },
+      serverLogs: []
+    })
+    render(<SettingsDialog onClose={() => {}} />)
+  }
+
+  function navServerSummary(): string | undefined {
+    const item = screen.getByRole('button', { name: 'cwb-server' })
+    return item.querySelector('.settings-nav-summary')?.textContent ?? undefined
+  }
+
+  afterEach(() => {
+    useAppStore.setState({ settingsScope: 'local', connections: [], connectionStates: {} })
+  })
+
+  it('server 在跑：左栏摘要「已连接」与右栏状态卡一致', async () => {
+    const api = installCwbMock({ connections: [homeConn] })
+    vi.mocked(api.getRemoteProxyStatus).mockResolvedValue({
+      running: true,
+      startedAt: new Date().toISOString(),
+      stats: { active: 0, direct: 0, viaProxy: 5, total: 5 }
+    })
+    mountRemoteScope()
+    await waitFor(() => expect(api.getRemoteProxyStatus).toHaveBeenCalledWith('c-home'))
+    await waitFor(() => expect(navServerSummary()).toBe('已连接'))
+    const dialog = screen.getByRole('dialog', { name: '设置' })
+    expect(within(dialog).getByTestId('server-section').textContent).toContain('127.0.0.1:17717')
+  })
+
+  it('server 未装/未跑（模式 L home）：左栏摘要「未运行或不可达」与右栏一致——不再误报已连接', async () => {
+    const api = installCwbMock({ connections: [homeConn] })
+    vi.mocked(api.getRemoteProxyStatus).mockRejectedValue(
+      new Error('[cwb:need-server-install] cwb-server unreachable over SSH tunnel (ECONNREFUSED)')
+    )
+    mountRemoteScope()
+    await waitFor(() => expect(api.getRemoteProxyStatus).toHaveBeenCalledWith('c-home'))
+    await waitFor(() => expect(navServerSummary()).toBe('未运行或不可达'))
+    const dialog = screen.getByRole('dialog', { name: '设置' })
+    expect(within(dialog).getByTestId('server-section').textContent).toContain('未运行或不可达')
+  })
+
+  it('server 健康但代理子系统未启动（home 0.2.2 实况）：状态卡判定为已连接——running 字段只是可选代理开关', async () => {
+    // 2026-12-13 用户报告：安装日志「already healthy」而状态卡「未运行或不可达」——
+    // proxy.status 帧能应答即 server 可达；running:false 只是 VM 侧可选代理子系统默认停止
+    const api = installCwbMock({ connections: [homeConn] })
+    vi.mocked(api.getRemoteProxyStatus).mockResolvedValue({
+      running: false,
+      stats: { total: 0, active: 0, direct: 0, viaProxy: 0 }
+    })
+    mountRemoteScope()
+    await waitFor(() => expect(api.getRemoteProxyStatus).toHaveBeenCalledWith('c-home'))
+    await waitFor(() => expect(navServerSummary()).toBe('已连接'))
+    const card = within(screen.getByRole('dialog', { name: '设置' })).getByTestId('server-section')
+    expect(card.textContent).toContain('127.0.0.1:17717')
+    expect(card.textContent).toContain('已连接')
+    expect(card.textContent).toContain('代理子系统未启动')
+    expect(card.textContent).not.toContain('未运行或不可达')
+    // server 在 = 重装/升级按钮（非 primary 安装）
+    expect(within(card).getByRole('button', { name: '重装/升级' })).toBeDefined()
+  })
+
+  it('本机作用域：server 节不存在，不发起探活', async () => {
+    const api = installCwbMock()
+    useAppStore.setState({ settingsScope: 'local', settingsOpen: true })
+    render(<SettingsDialog onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('dialog', { name: '设置' })).toBeDefined())
+    expect(api.getRemoteProxyStatus).not.toHaveBeenCalled()
+  })
 })
 
 async function renderApp(): Promise<CwbApiMock> {

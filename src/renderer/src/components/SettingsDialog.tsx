@@ -6,7 +6,7 @@ import { ConnectionsSection } from './ConnectionsSettings'
 import { SettingsScopeBar } from './SettingsScopeBar'
 import { SkillsSection } from './SkillsSection'
 import { DesktopNotifySettings } from './DesktopNotifySettings'
-import { ServerSection } from './ServerSection'
+import { ServerSection, useRemoteProxyStatus } from './ServerSection'
 import { Icon } from './icons'
 import type { IconName } from './icons'
 import { loadFontFamily } from '../font-family'
@@ -78,6 +78,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const isLocalScope = scope === 'local'
   const scopeConnected = scopeCid !== undefined && connectionStates[scopeCid]?.state === 'connected'
   const sectionLocked = scopeCid !== undefined && !scopeConnected
+  // 左栏 server 摘要与右栏状态卡同源（cwb-server 进程探活，非 SSH 连接态）——
+  // 此前写死 scopeConnected，SSH 通而 server 未跑时（模式 L 的 home 按设计不装）
+  // 左「已连接」右「未运行或不可达」自相矛盾（2026-12-13 用户报告）
+  const remoteServer = useRemoteProxyStatus(isLocalScope ? undefined : scopeCid)
 
   // ── 通用 ──
   const [fontFamily, setFontFamily] = useState<string>(() => loadFontFamily())
@@ -361,7 +365,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           ? t('settings.notifyStateOn')
           : t('settings.notifyStateOff'),
     skills: '',
-    server: scopeConnected ? t('conn.state.connected') : t('conn.state.offline'),
+    server:
+      remoteServer.status !== null
+        ? t('conn.state.connected')
+        : remoteServer.error === ''
+          ? '' // 首次探活中（或本机作用域无此节）——不显示无据摘要
+          : t('settings.serverDown'),
     about:
       appUpd === null
         ? t('settings.updateStateUnchecked')

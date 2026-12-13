@@ -10,6 +10,11 @@ const HANDLE = {
   ProjectsAdd: 'cwb:projects:add',
   ProjectsRemove: 'cwb:projects:remove',
   ProjectsRename: 'cwb:projects:rename',
+  // v2.8 模式 L（设计_异地开发调试部署方案 §14）：远程项目本地 git 镜像桥
+  ProjectsMirrorCreate: 'cwb:projects:mirror-create',
+  ProjectsMirrorSync: 'cwb:projects:mirror-sync',
+  ProjectsMirrorPush: 'cwb:projects:mirror-push',
+  ProjectsMirrorStatus: 'cwb:projects:mirror-status',
   TasksList: 'cwb:tasks:list',
   TasksCreate: 'cwb:tasks:create',
   TasksResume: 'cwb:tasks:resume',
@@ -83,6 +88,10 @@ const HANDLE = {
   ConnectionsTest: 'cwb:connections:test', // S2：只读连通性测试（分级错误文案）
   ConnectionsConnect: 'cwb:connections:connect', // S2：懒连接（2.5）
   ConnectionsDisconnect: 'cwb:connections:disconnect', // S2：断开（5.9=b 不杀远端会话）
+  // ── v2.7.0 端口转发面板（§9.1；规则存储随档案 ConnectionsSave，此为运行时监听面）──
+  ForwardsList: 'cwb:forwards:list', // 当前规则监听清单（PortForwardStatus[]）
+  ForwardsApply: 'cwb:forwards:apply', // 应用一条规则（固定本地端口监听；白名单强制 127.0.0.1）
+  ForwardsRemove: 'cwb:forwards:remove', // 撤一条规则监听（幂等）
   SftpBrowse: 'cwb:sftp:browse', // S2：SFTP 目录浏览（3.1=C 注册对话框）
   ServerInstall: 'cwb:server:install', // S7：首连推送/升级 cwb-server（6.7）
   RemoteProxyStatus: 'cwb:remote-proxy:status', // S4：VM 侧代理状态（6.4=c 协议转发）
@@ -200,6 +209,8 @@ const EVENT = {
   SshData: 'cwb:event:ssh-data',
   /** v2.1.0 SSH 纯终端会话结束（远端退出/断连/本地关闭） */
   SshClosed: 'cwb:event:ssh-closed',
+  /** v2.7.0 端口转发清单变化（apply/remove/连接自动恢复后广播；payload {connectionId, forwards}） */
+  ForwardsChanged: 'cwb:event:forwards-changed',
   /** 第 2 步 W1 本机终端输出流（node-pty shell → xterm） */
   TermLocalData: 'cwb:event:term-local-data',
   /** 第 2 步 W1 本机终端会话退出（shell 退出码） */

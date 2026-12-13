@@ -15,7 +15,7 @@ import {
 } from './components/TaskUsageBadge'
 import { useLanguageStore } from './i18n'
 import { useAppStore } from './store'
-import { installCwbMock, makeProject, makeTask } from './test-helpers'
+import { installCwbMock, makeConnection, makeProject, makeTask } from './test-helpers'
 
 describe('TaskUsageBadge（任务标题栏内嵌 CLI 用量显示）', () => {
   beforeEach(() => {
@@ -279,5 +279,54 @@ describe('TaskUsageBadge（任务标题栏内嵌 CLI 用量显示）', () => {
     const badge = screen.getByTestId('task-usage')
     await waitFor(() => expect(badge.textContent).toContain('CodeBuddy 未登录'))
     expect(badge.getAttribute('data-status')).toBe('need-login')
+  })
+
+  it('模式 L 镜像项目：用量三通道全走本机（cid=undefined）——此前误读远端 VM 报「未登录」', async () => {
+    const api = installCwbMock()
+    const mirrorProject = makeProject({
+      id: 'p-mir',
+      name: 'Mirror',
+      dir: '/srv/stock/mirror',
+      connectionId: 'conn-1',
+      mirrorDir: 'D:\\WorkWithAI\\mirrors\\mirror'
+    })
+    vi.mocked(api.codebuddyCreditsGet).mockResolvedValue({
+      status: 'ok',
+      remaining: 369.71,
+      total: 500,
+      packages: [{ remaining: 369.71 }],
+      fetchedAt: 1
+    })
+    // ① codebuddy：模式 L（routeMode 缺省）→ cid=undefined（本机登录态），绝不带 conn-1
+    const taskL = makeTask({ id: 't-mir-l', projectId: 'p-mir', agentId: 'codebuddy' })
+    useAppStore.setState({
+      projects: [mirrorProject],
+      connections: [makeConnection({ id: 'conn-1', localMirrorEnabled: true })],
+      tasks: [taskL]
+    })
+    render(<TaskUsageBadge task={taskL} />)
+    await waitFor(() => expect(api.codebuddyCreditsGet).toHaveBeenCalledWith(undefined, false))
+    await waitFor(() => expect(screen.getByTestId('task-usage').textContent).toContain('积分 369.71'))
+    cleanup()
+
+    // ② claude 套餐：同判（本机套餐探测）
+    const taskClaude = makeTask({ id: 't-mir-claude', projectId: 'p-mir', agentId: 'claude' })
+    useAppStore.setState({ tasks: [taskClaude] })
+    render(<TaskUsageBadge task={taskClaude} />)
+    await waitFor(() => expect(api.claudePlanUsageGet).toHaveBeenCalledWith(undefined, false))
+    cleanup()
+
+    // ③ agy：同判
+    const taskAgy = makeTask({ id: 't-mir-agy', projectId: 'p-mir', agentId: 'agy' })
+    useAppStore.setState({ tasks: [taskAgy] })
+    render(<TaskUsageBadge task={taskAgy} />)
+    await waitFor(() => expect(api.agyUsageGet).toHaveBeenCalledWith(undefined, false))
+    cleanup()
+
+    // ④ 模式 R（routeMode='remote'）→ 显式回远端：带 conn-1
+    const taskR = makeTask({ id: 't-mir-r', projectId: 'p-mir', agentId: 'codebuddy', routeMode: 'remote' })
+    useAppStore.setState({ tasks: [taskR] })
+    render(<TaskUsageBadge task={taskR} />)
+    await waitFor(() => expect(api.codebuddyCreditsGet).toHaveBeenCalledWith('conn-1', false))
   })
 })
