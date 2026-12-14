@@ -316,5 +316,36 @@ describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
       expect(api.gitLog).toHaveBeenCalledWith('p-mir', undefined, undefined, 'D:\\WorkWithAI\\mirrors\\mirror-proj')
     )
     expect(api.gitListRepos).not.toHaveBeenCalled()
+    expect(screen.getByTestId('git-topo-banner')).toBeDefined()
+  })
+
+  it('v2.8 Git 工作台 v2：顶栏 Fetch + 工作区变更分组暂存与提交构造器', async () => {
+    const api = installCwbMock({ projects: [gitProject], tasks: [task1] })
+    vi.mocked(api.listDiff).mockResolvedValue({
+      base: 'HEAD' as const,
+      files: [
+        { path: 'src/staged.ts', status: 'M' as const, staged: true, add: 5, del: 2 },
+        { path: 'src/unstaged.ts', status: 'A' as const, staged: false, add: 10 }
+      ]
+    })
+    vi.mocked(api.gitAction).mockResolvedValue({ ok: true })
+    await openViaMenu(api)
+
+    // 顶栏 Fetch
+    fireEvent.click(screen.getByTestId('git-fetch-btn'))
+    await waitFor(() => expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'fetch', prune: true }))
+
+    // 切到工作区模式 → 看到提交构造器与全部暂存按钮
+    fireEvent.click(screen.getByTestId('git-mode-worktree'))
+    await screen.findByTestId('git-commit-composer')
+    fireEvent.click(screen.getByTestId('diff-stage-all'))
+    await waitFor(() => expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'stage' }))
+
+    // 提交已暂存改动
+    fireEvent.change(screen.getByTestId('git-commit-input'), { target: { value: 'feat: workbench v2' } })
+    fireEvent.click(screen.getByTestId('git-commit-btn'))
+    await waitFor(() =>
+      expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'commit', message: 'feat: workbench v2', amend: false })
+    )
   })
 })

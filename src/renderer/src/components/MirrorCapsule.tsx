@@ -1,23 +1,20 @@
 /**
- * v2.8 模式 L（设计_异地开发调试部署方案 §14）：任务终端右上角镜像状态胶囊 + 状态浮窗。
+ * v2.8 Git 指挥浮窗 v2（模式 L 镜像状态胶囊 + 轻量指挥舱）：
  *
- * 仅模式 L 任务显示（项目有 mirrorDir 且任务未显式 routeMode='remote'）——模式 R 任务
- * 改动即时落远端，无镜像语义。锚点胶囊 = 镜像分支 + commit 对齐态（已对齐绿 / ↑N 待推 /
- * ↓N 待拉 / ↑A↓B 分叉琥珀 / ●N 未提交 / 新分支 / 离线灰）；点击弹**状态浮窗**
- * （2026-12-13 用户指令：分支信息做成浮窗，与 Git 工作台入口组合）：
- * 本地分支 / 远端同名分支 / commit 对齐 / 远端检出（异分支警示）/ 离线诊断 +
- * 动作（刷新检测/同步镜像/推送镜像，失败走既有 mirror-error-toast）+
- * 「打开 Git 工作台」（openGitPanel——工作台对镜像项目路由本地镜像仓，见 GitPanel/main）。
- *
- * 刷新策略（§14 胶囊，无轮询）：挂载（含 tab 重新激活）懒检一次 + 手动刷新 +
- * sync/push 成功后 store 侧自动重检——fetch 是网络动作，只在动作沿变化。
+ * - 锚点胶囊：模式徽章（镜像 L）+ 分支名 + 对齐态 + 脏计数
+ * - 展开浮窗：
+ *   1) 顶部三段式同步拓扑条（工作区 → 本地镜像 → 远端 Home）+ 远端异分支/离线预警
+ *   2) 三功能微分页：同步与状态 / 变更与提交（勾选暂存+一行提交/提交并推送）/ 快捷切分支
+ *   3) 底部就地命令反馈条 + 「展开 Git 工作台 ↗」
  */
-import { useEffect, useRef, useState } from 'react'
-import type { TaskRecord } from '../../../shared/types'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { DiffFileEntry, GitBranchInfo, TaskRecord } from '../../../shared/types'
 import { activeMirrorDirOf, useAppStore } from '../store'
 import { useI18n } from '../i18n'
 import { pushEscape } from '../hooks/escape-stack'
 import { Icon } from './icons'
+
+type PopTab = 'sync' | 'changes' | 'branches'
 
 /** 对齐态判定：offline > newBranch > diverged > ahead > behind > aligned */
 function stateTagOf(s: {
@@ -47,21 +44,36 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
   const sync = useAppStore((s) => s.syncMirrorFlow)
   const push = useAppStore((s) => s.pushMirrorFlow)
   const openGitPanel = useAppStore((s) => s.openGitPanel)
+
   const [open, setOpen] = useState(false)
+  const [popTab, setPopTab] = useState<PopTab>('sync')
+  const [files, setFiles] = useState<DiffFileEntry[]>([])
+  const [filesLoading, setFilesLoading] = useState(false)
+  const [branches, setBranches] = useState<GitBranchInfo[]>([])
+  const [branchesLoading, setBranchesLoading] = useState(false)
+  const [commitMsg, setCommitMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [cmdEcho, setCmdEcho] = useState<{ text: string; isErr: boolean } | null>(null)
   const wrapRef = useRef<HTMLSpanElement>(null)
 
   const activeMirrorDir = activeMirrorDirOf(connections, project)
   const isModeL = activeMirrorDir !== undefined && task.routeMode !== 'remote'
+
+  const mirrorDir = isModeL ? activeMirrorDir : undefined
+
   // 懒检：模式 L 任务终端挂载（含 tab 重激活）时拉一次；无轮询
   useEffect(() => {
     if (!isModeL || project === undefined) return
     void check(project.id)
   }, [isModeL, project?.id, check])
 
-  // 切换任务或切离模式 L 时关闭浮窗，避免隐藏态滞留全局 pushEscape / mousedown 监听
+  // 切换任务/项目或切离模式 L 时关闭浮窗并清空缓存，避免跨项目串态与监听滞留
   useEffect(() => {
     setOpen(false)
-  }, [isModeL, task.id])
+    setCmdEcho(null)
+    setFiles([])
+    setBranches([])
+  }, [isModeL, task.id, project?.id])
 
   useEffect(() => {
     if (!open || !isModeL) return
@@ -77,11 +89,43 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
     }
   }, [open, isModeL])
 
-  if (!isModeL || project === undefined) return null
+  const loadFiles = useCallback(async () => {
+    if (project === undefined || mirrorDir === undefined) return
+    setFilesLoading(true)
+    try {
+      const r = await window.cwb.listDiff(project.id, mirrorDir)
+      setFiles(r.files)
+    } catch {
+      setFiles([])
+    } finally {
+      setFilesLoading(false)
+    }
+  }, [project, mirrorDir])
+
+  const loadBranches = useCallback(async () => {
+    if (project === undefined || mirrorDir === undefined) return
+    setBranchesLoading(true)
+    try {
+      const r = await window.cwb.gitStatus(project.id, mirrorDir)
+      setBranches(r.ok ? r.status.branches.filter((b) => !b.isRemote) : [])
+    } catch {
+      setBranches([])
+    } finally {
+      setBranchesLoading(false)
+    }
+  }, [project, mirrorDir])
+
+  // 切到「变更与提交」或「快捷切分支」时按需拉取
+  useEffect(() => {
+    if (!open || !isModeL) return
+    if (popTab === 'changes') void loadFiles()
+    if (popTab === 'branches') void loadBranches()
+  }, [open, isModeL, popTab, loadFiles, loadBranches])
+
+  if (!isModeL || project === undefined || mirrorDir === undefined) return null
 
   const st = result?.status
   const tag = st === undefined ? 'checking' : stateTagOf(st)
-  // 对齐态文字：diverged 拼接双向计数；其余一对一
   const alignText =
     st === undefined
       ? tr('mirror.capChecking')
@@ -96,18 +140,87 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
               : tag === 'behind'
                 ? tr('mirror.capBehind', { n: st.behind ?? 0 })
                 : tr('mirror.capAligned')
-  // 远端同名分支引用：新分支（无 origin/<branch>）或离线（未知）时无值
-  const upstreamRef = st !== undefined && !st.offline && !st.newBranch ? `origin/${st.branch}` : '—'
 
-  // 远端检出分支与镜像分支不一致 → 推送不落其工作区（警示行，不阻断）
+  const upstreamRef = st !== undefined && !st.offline && !st.newBranch ? `origin/${st.branch}` : '—'
   const remoteBranch = result?.remoteBranch
   const remoteDiff = remoteBranch !== undefined && st !== undefined && st.branch !== remoteBranch
+  const stagedCount = files.filter((f) => f.staged === true).length
+
+  const runQuickGit = async (
+    label: string,
+    action: Parameters<typeof window.cwb.gitAction>[1],
+    after?: () => Promise<void>
+  ): Promise<boolean> => {
+    setBusy(true)
+    try {
+      const r = await window.cwb.gitAction(project.id, action, mirrorDir)
+      if (!r.ok) {
+        setCmdEcho({ text: `${label}\n${r.error ?? 'failed'}`, isErr: true })
+        return false
+      }
+      setCmdEcho({ text: `${label} · OK`, isErr: false })
+      if (after !== undefined) await after()
+      void check(project.id)
+      window.dispatchEvent(new CustomEvent('cwb-git-refresh'))
+      return true
+    } catch (err) {
+      setCmdEcho({ text: `${label}\n${err instanceof Error ? err.message : String(err)}`, isErr: true })
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleStage = async (f: DiffFileEntry): Promise<void> => {
+    const isStaged = f.staged === true
+    await runQuickGit(
+      isStaged ? `git reset HEAD -- ${f.path}` : `git add -- ${f.path}`,
+      isStaged ? { op: 'unstage', paths: [f.path] } : { op: 'stage', paths: [f.path] },
+      loadFiles
+    )
+  }
+
+  const handleQuickCommit = async (andPush: boolean): Promise<void> => {
+    const msg = commitMsg.trim()
+    if (msg === '') {
+      setCmdEcho({ text: tr('git.v2.commitEmpty'), isErr: true })
+      return
+    }
+    if (stagedCount === 0 && files.length > 0) {
+      // 未显式勾选时自动暂存全部，提升浮窗快捷提交流畅度
+      const okStage = await runQuickGit('git add -A', { op: 'stage' })
+      if (!okStage) return
+    }
+    const okCommit = await runQuickGit(`git commit -m "${msg}"`, { op: 'commit', message: msg }, async () => {
+      setCommitMsg('')
+      await loadFiles()
+    })
+    if (okCommit && andPush) {
+      setBusy(true)
+      try {
+        const res = await window.cwb.pushProjectMirror(project.id)
+        if (res.code !== 0) {
+          setCmdEcho({ text: `git push origin HEAD\n${res.output}`, isErr: true })
+        } else {
+          setCmdEcho({ text: 'git commit && git push origin HEAD · OK', isErr: false })
+        }
+        void check(project.id)
+      } catch (err) {
+        setCmdEcho({
+          text: `git push origin HEAD\n${err instanceof Error ? err.message : String(err)}`,
+          isErr: true
+        })
+      } finally {
+        setBusy(false)
+      }
+    }
+  }
 
   return (
     <span className="mirror-cap-wrap" ref={wrapRef} style={{ position: 'relative', flex: 'none' }}>
       <button
         type="button"
-        className="mirror-cap"
+        className={`mirror-cap${open ? ' open' : ''}`}
         data-testid="mirror-capsule"
         data-state={tag}
         aria-haspopup="dialog"
@@ -115,103 +228,295 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
         title={tr('mirror.capTitle')}
         onClick={() => setOpen((v) => !v)}
       >
+        <span className="mirror-cap-mode">{tr('git.v2.modeTagMirror')}</span>
         <span className="mirror-cap-branch mono" data-testid="mirror-cap-branch">
           {st?.branch ?? '…'}
         </span>
+        <span className="mirror-cap-sep" aria-hidden="true" />
         <span className="mirror-cap-align" data-testid="mirror-cap-align">
           {alignText}
         </span>
         {st !== undefined && st.dirtyCount > 0 && (
-          <span className="mirror-cap-dirty" data-testid="mirror-cap-dirty" title={tr('mirror.capDirty', { n: st.dirtyCount })}>
+          <span
+            className="mirror-cap-dirty"
+            data-testid="mirror-cap-dirty"
+            title={tr('mirror.capDirty', { n: st.dirtyCount })}
+          >
             ●{st.dirtyCount}
           </span>
         )}
       </button>
+
       {open && (
         <div
-          className="mirror-pop"
+          className="mirror-pop mirror-pop-v2"
           data-testid="mirror-capsule-pop"
           role="dialog"
           aria-label={tr('mirror.capMenuTitle')}
         >
-          <div className="mirror-pop-head">
-            <Icon name="git-branch" size={12} />
-            {tr('mirror.popTitle', { name: project.name })}
-          </div>
-          <div className="mirror-pop-rows" data-testid="mirror-pop-rows">
-            <div className="mirror-pop-row">
-              <span className="mirror-pop-k">{tr('mirror.popLocal')}</span>
-              <span className="mirror-pop-v mono">
-                {st?.branch ?? '…'}
-                {st !== undefined && st.dirtyCount > 0 && (
-                  <span className="mirror-pop-dirty"> · {tr('mirror.capDirty', { n: st.dirtyCount })}</span>
-                )}
-              </span>
+          {/* 1. 头部 + 三段式同步拓扑条 */}
+          <div className="mirror-pop-head-v2">
+            <div className="mirror-pop-head">
+              <Icon name="git-branch" size={12} />
+              <span>{tr('mirror.popTitle', { name: project.name })}</span>
+              <span style={{ flex: 1 }} />
+              <button
+                type="button"
+                className="btn small"
+                data-testid="mirror-cap-refresh"
+                disabled={busy}
+                onClick={() => {
+                  setOpen(false)
+                  void check(project.id)
+                }}
+              >
+                ⟳ {tr('mirror.capRefresh')}
+              </button>
             </div>
-            <div className="mirror-pop-row">
-              <span className="mirror-pop-k">{tr('mirror.popRemote')}</span>
-              <span className="mirror-pop-v mono">{upstreamRef}</span>
-            </div>
-            <div className="mirror-pop-row">
-              <span className="mirror-pop-k">{tr('mirror.popAlign')}</span>
-              <span className="mirror-pop-v" data-state={tag}>
-                {alignText}
-              </span>
-            </div>
-            {remoteBranch !== undefined && (
-              <div className="mirror-pop-row">
-                <span className="mirror-pop-k">{tr('mirror.popCheckedOut')}</span>
-                <span className="mirror-pop-v mono" data-testid="mirror-cap-remote">
-                  {remoteBranch}
-                  {remoteDiff && <span className="mirror-pop-diff-note">（{tr('mirror.capRemoteDiff')}）</span>}
+
+            {/* 三段式拓扑条（保留 mirror-pop-rows 语义：本地分支 / origin/<branch> / 对齐态） */}
+            <div className="mirror-topo-strip" data-testid="mirror-pop-rows">
+              <div className="mirror-topo-node">
+                <span className="mirror-topo-k">{tr('git.v2.topoWork')}</span>
+                <span className="mirror-topo-v mono" data-dirty={st !== undefined && st.dirtyCount > 0 ? 'true' : 'false'}>
+                  {st !== undefined && st.dirtyCount > 0
+                    ? tr('git.v2.topoWorkDirty', { n: st.dirtyCount })
+                    : tr('git.v2.topoWorkClean')}
                 </span>
               </div>
+              <span className="mirror-topo-arrow mono" aria-hidden="true">──▶</span>
+              <div className="mirror-topo-node">
+                <span className="mirror-topo-k">{tr('mirror.popLocal')}</span>
+                <span className="mirror-topo-v mono" title={st?.branch ?? ''}>{st?.branch ?? '…'}</span>
+                <span className="mirror-topo-sub" data-state={tag}>{alignText}</span>
+              </div>
+              <span className="mirror-topo-arrow mono" aria-hidden="true">◀─▶</span>
+              <div className="mirror-topo-node">
+                <span className="mirror-topo-k">{tr('git.v2.topoEndHome')}</span>
+                <span className="mirror-topo-v mono" title={upstreamRef}>{upstreamRef}</span>
+              </div>
+            </div>
+
+            {remoteBranch !== undefined && (
+              <div
+                className={`mirror-alert-bar${remoteDiff ? ' warn' : ''}`}
+                data-testid="mirror-cap-remote"
+              >
+                <span>{tr('mirror.popCheckedOut')}: <b className="mono">{remoteBranch}</b></span>
+                {remoteDiff && <span className="mirror-pop-diff-note">（{tr('mirror.capRemoteDiff')}）</span>}
+              </div>
             )}
+
             {st?.offline === true && st.message !== undefined && st.message !== '' && (
               <div className="mirror-pop-msg mono" title={st.message} data-testid="mirror-pop-msg">
                 {st.message}
               </div>
             )}
           </div>
-          <div className="mirror-pop-acts">
+
+          {/* 2. 三微分页导航 */}
+          <div className="mirror-pop-tabs" role="tablist">
             <button
               type="button"
-              className="btn small"
-              data-testid="mirror-cap-refresh"
-              onClick={() => {
-                setOpen(false)
-                void check(project.id)
-              }}
+              role="tab"
+              aria-selected={popTab === 'sync'}
+              className={`mirror-pop-tab${popTab === 'sync' ? ' active' : ''}`}
+              data-testid="mirror-tab-sync"
+              onClick={() => setPopTab('sync')}
             >
-              {tr('mirror.capRefresh')}
+              {tr('git.v2.tabSync')}
             </button>
             <button
               type="button"
-              className="btn small"
-              data-testid="mirror-cap-sync"
-              onClick={() => {
-                setOpen(false)
-                void sync(project.id)
-              }}
+              role="tab"
+              aria-selected={popTab === 'changes'}
+              className={`mirror-pop-tab${popTab === 'changes' ? ' active' : ''}`}
+              data-testid="mirror-tab-changes"
+              onClick={() => setPopTab('changes')}
             >
-              {tr('tree.mirrorSync')}
+              {tr('git.v2.tabChanges')}
+              {st !== undefined && st.dirtyCount > 0 && (
+                <span className="mirror-tab-cnt">{st.dirtyCount}</span>
+              )}
             </button>
             <button
               type="button"
-              className="btn small"
-              data-testid="mirror-cap-push"
-              onClick={() => {
-                setOpen(false)
-                void push(project.id)
-              }}
+              role="tab"
+              aria-selected={popTab === 'branches'}
+              className={`mirror-pop-tab${popTab === 'branches' ? ' active' : ''}`}
+              data-testid="mirror-tab-branches"
+              onClick={() => setPopTab('branches')}
             >
-              {tr('tree.mirrorPush')}
+              {tr('git.v2.tabBranches')}
             </button>
           </div>
+
+          {/* 分页 1：同步与远端动作卡片 */}
+          {popTab === 'sync' && (
+            <div className="mirror-sync-grid">
+              <button
+                type="button"
+                className="mirror-sync-card"
+                data-testid="mirror-cap-sync"
+                disabled={busy}
+                onClick={() => {
+                  setOpen(false)
+                  void sync(project.id)
+                }}
+              >
+                <b>⇩ {tr('tree.mirrorSync')}</b>
+                <span>{tr('git.v2.syncDesc')}</span>
+              </button>
+              <button
+                type="button"
+                className="mirror-sync-card"
+                data-testid="mirror-cap-push"
+                disabled={busy}
+                onClick={() => {
+                  setOpen(false)
+                  void push(project.id)
+                }}
+              >
+                <b>⇪ {tr('tree.mirrorPush')}</b>
+                <span>{tr('git.v2.pushDesc')}</span>
+              </button>
+              <button
+                type="button"
+                className="mirror-sync-card"
+                data-testid="mirror-cap-fetch"
+                disabled={busy}
+                onClick={() => void runQuickGit('git fetch origin --prune', { op: 'fetch', prune: true })}
+              >
+                <b>⟳ {tr('git.v2.fetch')}</b>
+                <span>{tr('git.v2.fetchDesc')}</span>
+              </button>
+              <button
+                type="button"
+                className="mirror-sync-card"
+                data-testid="mirror-cap-stash"
+                disabled={busy}
+                onClick={() => void runQuickGit('git stash push', { op: 'stashPush' })}
+              >
+                <b>◫ {tr('git.v2.stashQuick')}</b>
+                <span>{tr('git.v2.stashQuickDesc')}</span>
+              </button>
+            </div>
+          )}
+
+          {/* 分页 2：浮窗内直接勾选暂存 + 一行提交 / 提交并推送 */}
+          {popTab === 'changes' && (
+            <div className="mirror-pop-changes" data-testid="mirror-pane-changes">
+              <div className="mirror-pop-files">
+                {filesLoading ? (
+                  <div className="mirror-pop-empty">{tr('common.detecting')}</div>
+                ) : files.length === 0 ? (
+                  <div className="mirror-pop-empty">{tr('git.v2.noChanges')}</div>
+                ) : (
+                  files.map((f) => (
+                    <label key={f.path} className="mirror-pop-file-row">
+                      <input
+                        type="checkbox"
+                        checked={f.staged === true}
+                        disabled={busy}
+                        onChange={() => void toggleStage(f)}
+                      />
+                      <span className="diff-status-chip" data-status={f.status}>
+                        {f.status === 'U' ? '?' : f.status}
+                      </span>
+                      <span className="mirror-pop-file-path mono" title={f.path}>{f.path}</span>
+                      {(f.add !== undefined || f.del !== undefined) && (
+                        <span className="mirror-pop-file-stat mono">
+                          {f.add !== undefined && <span className="diff-add">+{f.add}</span>}
+                          {f.del !== undefined && <span className="diff-del"> −{f.del}</span>}
+                        </span>
+                      )}
+                    </label>
+                  ))
+                )}
+              </div>
+              <div className="mirror-quick-commit">
+                <input
+                  type="text"
+                  className="mirror-qc-input"
+                  data-testid="mirror-qc-input"
+                  placeholder={tr('git.v2.commitPlaceholder')}
+                  value={commitMsg}
+                  onChange={(e) => setCommitMsg(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault()
+                      void handleQuickCommit(false)
+                    }
+                  }}
+                />
+                <div className="mirror-qc-acts">
+                  <button
+                    type="button"
+                    className="btn small primary"
+                    data-testid="mirror-qc-commit"
+                    disabled={busy}
+                    onClick={() => void handleQuickCommit(false)}
+                  >
+                    ✓ {tr('git.v2.commit')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn small"
+                    data-testid="mirror-qc-commit-push"
+                    disabled={busy}
+                    onClick={() => void handleQuickCommit(true)}
+                  >
+                    ⇪ {tr('git.v2.commitPush')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 分页 3：快捷分支切换 */}
+          {popTab === 'branches' && (
+            <div className="mirror-pop-branches" data-testid="mirror-pane-branches">
+              {branchesLoading ? (
+                <div className="mirror-pop-empty">{tr('common.detecting')}</div>
+              ) : branches.length === 0 ? (
+                <div className="mirror-pop-empty">—</div>
+              ) : (
+                branches.map((b) => {
+                  const isCur = b.name === st?.branch
+                  return (
+                    <button
+                      key={b.name}
+                      type="button"
+                      className={`mirror-pop-branch-row${isCur ? ' cur' : ''}`}
+                      disabled={busy || isCur}
+                      onClick={() =>
+                        void runQuickGit(`git switch ${b.name}`, { op: 'switch', branch: b.name }, loadBranches)
+                      }
+                    >
+                      <span className="mono">{isCur ? '●' : '○'} {b.name}</span>
+                      <span style={{ flex: 1 }} />
+                      <span className="mirror-pop-branch-tag">
+                        {isCur ? tr('git.v2.currentTag') : tr('git.v2.switchTo')}
+                      </span>
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          )}
+
+          {/* 3. 就地命令回显条 */}
+          {cmdEcho !== null && (
+            <div className={`mirror-cmd-echo mono${cmdEcho.isErr ? ' err' : ''}`} data-testid="mirror-cmd-echo">
+              {cmdEcho.text}
+            </div>
+          )}
+
+          {/* 4. 底栏：展开完整工作台 */}
           <div className="mirror-pop-foot">
             <button
               type="button"
-              className="btn small"
+              className="btn small primary"
               data-testid="mirror-cap-opengit"
               onClick={() => {
                 setOpen(false)

@@ -191,7 +191,27 @@ function stderrMessage(err: unknown): string {
     (e.message ?? String(err))
 }
 
-/** 清单（状态 + 行数两次往返合成） */
+/** 解析 `git status --porcelain` 的暂存/未暂存双态（X 列=index，Y 列=worktree） */
+export function parsePorcelainStagedMap(out: string): Map<string, { staged: boolean; unstaged: boolean }> {
+  const m = new Map<string, { staged: boolean; unstaged: boolean }>()
+  for (const raw of out.split('\n')) {
+    const line = raw.trimEnd()
+    if (line.length < 4) continue
+    const x = line[0]!
+    const y = line[1]!
+    const rest = line.slice(3)
+    const arrow = rest.indexOf(' -> ')
+    const path = (arrow >= 0 ? rest.slice(arrow + 4) : rest).replace(/^"|"$/g, '')
+    const isUntracked = x === '?' && y === '?'
+    m.set(path, {
+      staged: !isUntracked && x !== ' ',
+      unstaged: isUntracked || y !== ' '
+    })
+  }
+  return m
+}
+
+/** 清单（状态 + 行数两次往返合成，附暂存/未暂存标记） */
 export async function getDiffList(runner: GitRunner): Promise<DiffListResult> {
   const porcelain = await runner.run(['status', '--porcelain'])
   let numstat = ''
@@ -200,7 +220,15 @@ export async function getDiffList(runner: GitRunner): Promise<DiffListResult> {
   } catch {
     // 空仓库（无 HEAD）等：numstat 尽力而为，状态清单仍可用
   }
-  return buildDiffList(porcelain, numstat)
+  const stagedMap = parsePorcelainStagedMap(porcelain)
+  const res = buildDiffList(porcelain, numstat)
+  return {
+    ...res,
+    files: res.files.map((f) => {
+      const st = stagedMap.get(f.path)
+      return st !== undefined ? { ...f, staged: st.staged, unstaged: st.unstaged } : f
+    })
+  }
 }
 
 /** 单文件详情 */

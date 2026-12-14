@@ -4267,45 +4267,88 @@ button {
 .git-status-err{margin:0;padding:4px 12px}
 .git-body{flex:1;display:flex;min-height:0;min-width:0;overflow:hidden}
 .git-history{flex:1;display:flex;min-height:0;min-width:0;overflow:hidden}
-.git-branches{flex:0 1 242px;min-width:170px;border-right:1px solid var(--border-1);display:flex;flex-direction:column}
-.git-pane-head{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border-2);color:var(--text-3);font-size:11.5px}
-.git-branch-list{flex:1;overflow-y:auto;padding:3px 0}
-.git-branch-group{padding:5px 10px 2px;color:var(--text-4);font-size:10.5px;letter-spacing:.05em}
-.git-branch-row{display:flex;align-items:center;gap:6px;padding:4px 10px;cursor:pointer;font-size:12.5px;color:var(--text-2);user-select:none}
-.git-branch-row:hover{background:var(--bg-hover)}
-.git-branch-row.current{background:var(--bg-sel);color:var(--text-max);box-shadow:inset 3px 0 0 var(--accent)}
-.git-cur-dot{color:var(--ok);font-size:10px}
-.git-branch-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.git-log{flex:1;display:flex;flex-direction:column;min-width:0}
-.git-log-filter{flex:1;max-width:260px;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;color:var(--text-1);font-size:12px;padding:3px 8px}
+.git-branches{flex:0 0 244px;min-width:190px;border-right:1px solid var(--border-1);background:var(--bg-panel);display:flex;flex-direction:column;min-height:0}
+.git-side-search{display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid var(--border-2)}
+.git-side-input{flex:1;min-width:0;height:26px;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;padding:0 8px;color:var(--text-1);font-size:11.5px;outline:none}
+.git-side-input:focus{border-color:var(--accent)}
+.git-pane-head{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;border-bottom:1px solid var(--border-2);background:var(--bg-app);color:var(--text-3);font-size:11.5px}
+.git-branch-list{flex:1;overflow-y:auto;padding:6px 0}
+.git-branch-group{display:flex;align-items:center;justify-content:space-between;padding:7px 12px 4px;color:var(--text-4);font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase}
+.git-group-num{font-size:10px;color:var(--text-4)}
+.git-branch-row{display:flex;align-items:center;gap:7px;padding:5px 12px;cursor:pointer;font-size:12px;color:var(--text-2);user-select:none;position:relative}
+.git-branch-row:hover{background:var(--bg-hover);color:var(--text-1)}
+.git-branch-row.current{background:var(--bg-sel);color:var(--text-max);font-weight:600;box-shadow:inset 3px 0 0 var(--accent)}
+.git-cur-dot{color:var(--ok);font-size:10px;flex:none}
+.git-idle-dot{color:var(--text-4);font-size:10px;flex:none}
+.git-remote-ico{color:#a78bfa;font-size:11px;flex:none}
+[data-theme='light'] .git-remote-ico{color:#6d4aff}
+.git-stash-ico{color:var(--warn-text);font-size:11px;flex:none}
+.git-branch-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px}
+.git-branch-quick{opacity:0;border:1px solid var(--border-3);background:var(--bg-dialog);color:var(--text-2);border-radius:5px;padding:1px 6px;font-size:10.5px;cursor:pointer;flex:none;transition:opacity .12s}
+.git-branch-row:hover .git-branch-quick{opacity:1}
+.git-branch-quick:hover{border-color:var(--accent);color:var(--text-max)}
+
+.git-log{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg-panel)}
+.git-log-filter{width:260px;max-width:50%;height:26px;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;color:var(--text-1);font-size:12px;padding:0 9px;outline:none}
+.git-log-filter:focus{border-color:var(--accent)}
+.git-log-count-pill{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--bg-input);border:1px solid var(--border-1);color:var(--text-2)}
 .git-log-list{flex:1;overflow-y:auto;padding:2px 0}
 .git-hint{padding:10px 14px;font-size:12px}
-.git-commit-row{display:flex;align-items:baseline;gap:8px;padding:3px 12px;cursor:pointer;font-size:12.5px;user-select:none;min-width:0}
+
+.git-commit-row{height:36px;display:flex;align-items:center;gap:8px;padding:0 12px 0 4px;border-bottom:1px solid var(--border-2);cursor:pointer;font-size:12.5px;user-select:none;min-width:0}
 .git-commit-row:hover{background:var(--bg-hover)}
 .git-commit-row.sel{background:var(--bg-sel)}
-.git-graph{font-family:ui-monospace,Consolas,monospace;font-size:11px;white-space:pre;color:var(--accent);flex:none;max-width:80px;overflow:hidden;line-height:1.45}
-.git-graph .g-line{color:var(--text-4)}
-.git-graph .g-curve{color:#7a5ba6}
-.git-graph .g-dot{color:var(--accent)}
-.git-commit-hash{font-family:ui-monospace,Consolas,monospace;color:var(--accent);font-size:12px;flex:none}
-.git-ref-tag{font-size:10px;color:var(--warn-text);border:1px solid #5a4a1a;border-radius:8px;padding:0 5px;flex:none}
+.git-graph-svg{flex:none;display:block}
+.git-commit-hash{color:var(--link);font-size:11.5px;width:58px;flex:none}
+.git-ref-pills{display:inline-flex;align-items:center;gap:4px;flex:none;max-width:260px;overflow:hidden}
+.git-ref-pill{font-size:10px;line-height:1.2;padding:2px 6px;border-radius:999px;border:1px solid var(--border-1);white-space:nowrap;max-width:140px;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.git-ref-pill.head{background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn-text)}
+.git-ref-pill.local{background:rgba(76,143,214,.15);border-color:rgba(76,143,214,.35);color:var(--link)}
+.git-ref-pill.remote{background:rgba(167,139,250,.14);border-color:rgba(167,139,250,.36);color:#a78bfa}
+[data-theme='light'] .git-ref-pill.remote{background:rgba(109,74,255,.1);border-color:rgba(109,74,255,.32);color:#6d4aff}
+.git-ref-pill.tag{background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok)}
 .git-commit-msg{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-1)}
-.git-commit-meta{color:var(--text-4);font-size:11px;flex:0 1 auto;min-width:0;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.git-detail{flex:0 1 360px;min-width:240px;border-left:1px solid var(--border-1);display:flex;flex-direction:column}
-.git-detail-head{padding:8px 12px;border-bottom:1px solid var(--border-2);display:flex;flex-direction:column;gap:4px}
-.git-detail-msg{font-size:12.5px;line-height:1.5;white-space:pre-wrap;margin:0;color:var(--text-1)}
-.git-detail-meta{display:flex;align-items:center;gap:8px;color:var(--text-3);font-size:11px}
-.git-detail-meta code{font-family:ui-monospace,Consolas,monospace;color:var(--text-2)}
-.git-detail-files{flex:1;overflow-y:auto;padding:3px 0}
-.git-file-row{display:flex;align-items:center;gap:8px;width:100%;background:none;border:none;color:var(--text-2);font-size:12px;padding:4px 12px;cursor:pointer;text-align:left}
+.git-commit-author{color:var(--text-3);font-size:11px;flex:none;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.git-commit-time{color:var(--text-4);font-size:11px;width:68px;text-align:right;flex:none}
+
+.git-detail{flex:0 0 380px;min-width:280px;border-left:1px solid var(--border-1);background:var(--bg-app);display:flex;flex-direction:column;min-height:0}
+.git-detail-head{padding:12px 14px;border-bottom:1px solid var(--border-2);background:var(--bg-dialog);display:flex;flex-direction:column;gap:6px}
+.git-detail-msg{font-size:13px;font-weight:600;line-height:1.45;white-space:pre-wrap;margin:0;color:var(--text-max)}
+.git-detail-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--text-3);font-size:11px}
+.git-detail-meta code{color:var(--link)}
+/* 切到 Git 工作台时隐藏左右侧栏，全屏铺满三栏（DOM 保活不丢滚动/展开态） */
+.app.git-fullscreen .sidebar,
+.app.git-fullscreen .sidebar-rail,
+.app.git-fullscreen .sidebar-resizer,
+.app.git-fullscreen .rail-stack {
+  display: none;
+}
+
+.git-detail-acts{display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:nowrap}
+.git-act-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:22px;padding:0 8px;border-radius:5px;border:1px solid var(--border-3);background:var(--bg-input);color:var(--text-2);font-size:11px;line-height:1;cursor:pointer;white-space:nowrap;transition:border-color .14s,background .14s,color .14s}
+.git-act-btn:hover:not(:disabled){border-color:var(--accent);background:var(--bg-hover);color:var(--text-max)}
+.git-act-btn:disabled{opacity:.5;cursor:not-allowed}
+.git-detail-files{flex:1;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:2px}
+.git-file-row{display:flex;align-items:center;gap:7px;width:100%;background:none;border:none;border-radius:6px;color:var(--text-2);font-size:12px;padding:5px 8px;cursor:pointer;text-align:left}
 .git-file-row:hover{background:var(--bg-hover);color:var(--text-1)}
-.git-st{font-family:ui-monospace,Consolas,monospace;font-size:11px;width:14px;text-align:center;flex:none}
-.git-st.M{color:var(--warn-text)} .git-st.A{color:var(--ok)} .git-st.D{color:var(--danger-text)}
-.git-file-path{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,Consolas,monospace;font-size:11.5px}
-.git-file-num{color:var(--text-4);font-size:11px;font-family:ui-monospace,Consolas,monospace;flex:none}
+.git-st-badge{width:17px;height:17px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:10px;font-weight:700;flex:none}
+.git-st-badge.M{background:var(--warn-bg);color:var(--warn-text)}
+.git-st-badge.A{background:var(--ok-bg);color:var(--ok)}
+.git-st-badge.D{background:var(--danger-bg);color:var(--danger-text)}
+.git-st-badge.R,.git-st-badge.C{background:rgba(76,143,214,.16);color:var(--link)}
+.git-file-name{color:var(--text-1);font-size:11.5px;font-weight:500;flex:none}
+.git-file-dir{color:var(--text-4);font-size:11px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.git-file-num{color:var(--text-4);font-size:11px;flex:none}
 .git-file-num .add{color:var(--ok)} .git-file-num .del{color:var(--danger-text)}
+
+.git-status-bar{height:28px;background:var(--bg-app);border-top:1px solid var(--border-1);padding:0 12px;display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-3);flex:none}
+.git-status-dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+.git-status-dot.busy{background:var(--dot-busy)}
+.git-status-dot.err{background:var(--danger-text)}
+.git-notice-inline{color:var(--ok);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.git-status-keys{color:var(--text-4);font-size:10.5px}
 /* 弹窗 */
-.git-dialog-overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:100}
+.git-dialog-overlay{position:fixed;inset:0;background:var(--overlay);display:flex;align-items:center;justify-content:center;z-index:100}
 .git-dialog-card{position:relative;width:520px;max-width:calc(100% - 32px);max-height:calc(100% - 60px);overflow-y:auto;background:var(--bg-dialog);border:1px solid var(--border-1);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:10px}
 /* 2026-11-30 真机验收：统一关闭 ×（stash/远程弹窗原先没有取消按钮，关不掉） */
 .git-dialog-close{position:absolute;top:8px;right:8px;min-width:26px;padding:3px 5px;border:none;border-radius:6px;background:none;color:var(--text-3);font-size:15px;line-height:1;cursor:pointer}
@@ -4332,10 +4375,10 @@ button {
 .git-remote-form{display:flex;gap:8px}
 .git-remote-form .git-dialog-input{flex:1;min-width:0}
 .git-filediff-card{width:760px}
-.git-filediff-body{max-height:60vh;overflow:auto;background:#101014;border-radius:6px;padding:8px 10px}
-.git-hunk{margin:0;font:11.5px/1.55 ui-monospace,Consolas,monospace;color:#cfd3da}
-.git-hunk .dl-add{color:var(--ok);background:rgba(106,208,140,.12)}
-.git-hunk .dl-del{color:var(--danger-text);background:rgba(240,176,176,.10)}
+.git-filediff-body{max-height:60vh;overflow:auto;background:var(--bg-input);border:1px solid var(--border-2);border-radius:6px;padding:8px 10px}
+.git-hunk{margin:0;font:11.5px/1.55 ui-monospace,Consolas,monospace;color:var(--text-1)}
+.git-hunk .dl-add{color:var(--ok);background:var(--ok-bg)}
+.git-hunk .dl-del{color:var(--danger-text);background:var(--danger-bg)}
 .git-hunk .dl-hunk{color:var(--accent)}
 .git-hunk .dl-ctx{color:var(--text-3)}
 .git-busy{position:absolute;bottom:8px;right:14px;margin:0;font-size:11px;color:var(--text-4)}
@@ -4413,33 +4456,109 @@ button {
 @media (prefers-reduced-motion: no-preference){.ctx-usage-btn[data-loading='true'] .ctx-usage-refresh svg{animation:ctx-usage-spin .9s linear infinite}}
 @keyframes ctx-usage-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 
-/* ── v2.8 模式 L（§14）：任务终端右上角镜像状态胶囊 —— 分支 + commit 对齐态；
-   data-state 定色：aligned=ok / ahead·behind·diverged·new=warn / offline·checking=灰 ── */
-.mirror-cap{display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 7px;border-radius:6px;border:1px solid var(--border-3);background:var(--bg-sel);color:var(--text-2);font-size:11px;line-height:1;cursor:pointer;white-space:nowrap;box-sizing:border-box}
-.mirror-cap:hover{background:var(--bg-sel-hover);color:var(--text-1)}
-.mirror-cap-branch{font-family:var(--mono);font-size:10px;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+/* ── v2.8 Git 指挥浮窗 v2 & 一体化工作台（设计：design/git-workbench-v2.html）── */
+.mirror-cap{display:inline-flex;align-items:center;gap:6px;height:23px;padding:0 8px;border-radius:7px;border:1px solid var(--border-3);background:var(--bg-sel);color:var(--text-1);font-size:11px;line-height:1;cursor:pointer;white-space:nowrap;box-sizing:border-box;transition:border-color .14s,background .14s}
+.mirror-cap:hover,.mirror-cap.open{background:var(--bg-sel-hover);border-color:var(--accent);color:var(--text-max)}
+.mirror-cap-mode{font-size:10px;padding:1px 5px;border-radius:4px;font-weight:600;background:rgba(167,139,250,.14);color:#a78bfa;border:1px solid rgba(167,139,250,.34)}
+[data-theme='light'] .mirror-cap-mode{background:rgba(109,74,255,.1);color:#6d4aff;border-color:rgba(109,74,255,.3)}
+.mirror-cap-sep{width:1px;height:11px;background:var(--border-3)}
+.mirror-cap-branch{font-family:var(--mono);font-size:10.5px;font-weight:600;max-width:150px;overflow:hidden;text-overflow:ellipsis}
 .mirror-cap-align{color:var(--text-2);font-variant-numeric:tabular-nums}
 .mirror-cap[data-state='aligned'] .mirror-cap-align{color:var(--ok)}
 .mirror-cap[data-state='ahead'] .mirror-cap-align,.mirror-cap[data-state='behind'] .mirror-cap-align,.mirror-cap[data-state='diverged'] .mirror-cap-align,.mirror-cap[data-state='new'] .mirror-cap-align{color:var(--warn-text)}
 .mirror-cap[data-state='offline'] .mirror-cap-align,.mirror-cap[data-state='checking'] .mirror-cap-align{color:var(--text-3)}
-.mirror-cap-dirty{color:var(--dot-busy);font-size:10px;font-variant-numeric:tabular-nums}
-/* 状态浮窗（2026-12-13 用户指令：分支信息做成浮窗，与 Git 工作台入口组合）：
-   贴胶囊右对齐下弹；明细行 k/v 两列 + 动作行 + 工作台入口 */
-.mirror-pop{position:absolute;right:0;top:24px;z-index:240;width:300px;display:flex;flex-direction:column;gap:8px;background:var(--bg-dialog);border:1px solid var(--border-3);border-radius:8px;box-shadow:var(--shadow-md);padding:10px}
-.mirror-pop-head{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-2);font-weight:500}
-.mirror-pop-rows{display:flex;flex-direction:column;gap:5px}
-.mirror-pop-row{display:flex;align-items:baseline;gap:8px;font-size:11px}
-.mirror-pop-k{flex:none;width:76px;color:var(--text-3)}
-.mirror-pop-v{color:var(--text-1);min-width:0;word-break:break-all}
-.mirror-pop-v[data-state='aligned']{color:var(--ok)}
-.mirror-pop-v[data-state='ahead'],.mirror-pop-v[data-state='behind'],.mirror-pop-v[data-state='diverged'],.mirror-pop-v[data-state='new']{color:var(--warn-text)}
-.mirror-pop-v[data-state='offline'],.mirror-pop-v[data-state='checking']{color:var(--text-3)}
-.mirror-pop-dirty{color:var(--dot-busy)}
-.mirror-pop-diff-note{color:var(--warn-text);font-size:10px}
-.mirror-pop-msg{font-size:10px;color:var(--text-3);max-height:72px;overflow:auto;white-space:pre-wrap;word-break:break-all;background:var(--bg-input);border-radius:4px;padding:4px}
-.mirror-pop-acts{display:flex;gap:6px;flex-wrap:wrap}
-.mirror-pop-foot{border-top:1px solid var(--border-soft);padding-top:8px}
-.mirror-pop .btn{justify-content:flex-start}
+.mirror-cap-dirty{color:var(--dot-busy);font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums}
+
+.mirror-pop{position:absolute;right:0;top:28px;z-index:240;width:420px;display:flex;flex-direction:column;background:var(--bg-dialog);border:1px solid var(--border-3);border-radius:10px;box-shadow:var(--shadow-lg);overflow:hidden}
+.mirror-pop-head-v2{padding:10px 12px 9px;border-bottom:1px solid var(--border-2);display:flex;flex-direction:column;gap:8px}
+.mirror-pop-head{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-1);font-weight:600}
+.mirror-topo-strip{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;align-items:center;gap:4px;background:var(--bg-input);border:1px solid var(--border-2);border-radius:8px;padding:7px 9px}
+.mirror-topo-node{display:flex;flex-direction:column;gap:2px;min-width:0}
+.mirror-topo-k{font-size:10px;color:var(--text-4)}
+.mirror-topo-v{font-size:11px;font-weight:600;color:var(--text-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mirror-topo-v[data-dirty='true']{color:var(--warn-text)}
+.mirror-topo-sub{font-size:10px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mirror-topo-sub[data-state='aligned']{color:var(--ok)}
+.mirror-topo-sub[data-state='ahead'],.mirror-topo-sub[data-state='behind'],.mirror-topo-sub[data-state='diverged'],.mirror-topo-sub[data-state='new']{color:var(--warn-text)}
+.mirror-topo-arrow{font-size:10px;color:var(--text-4);padding:0 2px}
+.mirror-alert-bar{font-size:11px;padding:5px 8px;border-radius:6px;background:var(--bg-input);border:1px solid var(--border-2);color:var(--text-2);line-height:1.4}
+.mirror-alert-bar.warn{background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn-text)}
+.mirror-pop-diff-note{color:var(--warn-text);font-size:10.5px}
+.mirror-pop-msg{font-size:10.5px;color:var(--danger-text);max-height:68px;overflow:auto;white-space:pre-wrap;word-break:break-all;background:var(--danger-bg);border-radius:6px;padding:5px 8px}
+
+.mirror-pop-tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--border-2);background:var(--bg-panel)}
+.mirror-pop-tab{border:none;background:none;color:var(--text-3);font-size:11.5px;padding:7px 9px;cursor:pointer;position:relative;display:inline-flex;align-items:center;gap:5px}
+.mirror-pop-tab:hover{color:var(--text-1)}
+.mirror-pop-tab.active{color:var(--text-max);font-weight:600}
+.mirror-pop-tab.active::after{content:'';position:absolute;left:6px;right:6px;bottom:0;height:2px;border-radius:2px 2px 0 0;background:var(--accent)}
+.mirror-tab-cnt{font-size:10px;padding:0 5px;border-radius:8px;background:var(--bg-sel);color:var(--warn-text)}
+
+.mirror-sync-grid{padding:10px;display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.mirror-sync-card{display:flex;flex-direction:column;gap:3px;text-align:left;padding:8px 9px;border-radius:8px;border:1px solid var(--border-1);background:var(--bg-panel);cursor:pointer;color:var(--text-2)}
+.mirror-sync-card:hover:not(:disabled){border-color:var(--accent);background:var(--bg-hover);color:var(--text-1)}
+.mirror-sync-card:disabled{opacity:.55;cursor:not-allowed}
+.mirror-sync-card b{font-size:11.5px;color:var(--text-1)}
+.mirror-sync-card span{font-size:10.5px;color:var(--text-3);line-height:1.35}
+
+.mirror-pop-changes{display:flex;flex-direction:column}
+.mirror-pop-files{max-height:168px;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:2px}
+.mirror-pop-file-row{display:flex;align-items:center;gap:7px;padding:4px 6px;border-radius:6px;font-size:11.5px;cursor:pointer}
+.mirror-pop-file-row:hover{background:var(--bg-hover)}
+.mirror-pop-file-path{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-1)}
+.mirror-pop-file-stat{font-size:10.5px;flex:none}
+.mirror-pop-empty{padding:16px 10px;text-align:center;color:var(--text-3);font-size:11.5px}
+.mirror-quick-commit{padding:8px 10px;border-top:1px solid var(--border-2);background:var(--bg-panel);display:flex;flex-direction:column;gap:6px}
+.mirror-qc-input{width:100%;background:var(--bg-input);border:1px solid var(--border-3);border-radius:6px;padding:5px 8px;color:var(--text-1);font-size:11.5px;outline:none}
+.mirror-qc-input:focus{border-color:var(--accent)}
+.mirror-qc-acts{display:flex;gap:6px}
+.mirror-qc-acts .btn{flex:1;justify-content:center}
+
+.mirror-pop-branches{max-height:210px;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:3px}
+.mirror-pop-branch-row{display:flex;align-items:center;gap:6px;width:100%;padding:6px 8px;border:none;border-radius:6px;background:transparent;color:var(--text-2);font-size:11.5px;cursor:pointer;text-align:left}
+.mirror-pop-branch-row:hover:not(:disabled){background:var(--bg-hover);color:var(--text-1)}
+.mirror-pop-branch-row.cur{background:var(--bg-sel);color:var(--text-max);font-weight:600}
+.mirror-pop-branch-tag{font-size:10.5px;color:var(--text-3)}
+
+.mirror-cmd-echo{padding:6px 10px;border-top:1px solid var(--border-2);background:var(--bg-input);color:var(--ok);font-size:10.5px;white-space:pre-wrap;max-height:64px;overflow-y:auto}
+.mirror-cmd-echo.err{color:var(--danger-text);background:var(--danger-bg)}
+.mirror-pop-foot{padding:8px 10px;border-top:1px solid var(--border-2);background:var(--bg-app);display:flex;justify-content:flex-end}
+
+/* ── Git 工作台 v2：模式徽章、镜像拓扑横幅、分组变更与提交构造器 ── */
+.git-mode-pill{font-size:10.5px;padding:1px 7px;border-radius:999px;font-weight:600;border:1px solid var(--border-1)}
+.git-mode-pill.mirror{background:rgba(167,139,250,.14);color:#a78bfa;border-color:rgba(167,139,250,.34)}
+.git-mode-pill.local{background:rgba(76,143,214,.14);color:var(--link);border-color:rgba(76,143,214,.32)}
+.git-mode-pill.remote{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-border)}
+[data-theme='light'] .git-mode-pill.mirror{background:rgba(109,74,255,.1);color:#6d4aff;border-color:rgba(109,74,255,.3)}
+
+.git-topo-banner{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--border-2);background:var(--bg-app);font-size:11px;flex-wrap:wrap}
+.git-topo-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:var(--bg-panel);border:1px solid var(--border-1);color:var(--text-1)}
+.git-topo-dot{width:6px;height:6px;border-radius:50%;background:#a78bfa}
+.git-topo-arrow{color:var(--text-4)}
+.git-topo-warn{padding:2px 8px;border-radius:999px;background:var(--warn-bg);border:1px solid var(--warn-border);color:var(--warn-text)}
+.git-topo-meta{color:var(--text-4);font-size:10.5px}
+
+.diff-left-col{width:320px;min-width:260px;display:flex;flex-direction:column;border-right:1px solid var(--border-1);min-height:0}
+.diff-left-col .diff-files{width:auto;min-width:0;flex:1;border-right:none}
+.diff-group{display:flex;flex-direction:column;gap:1px;margin-bottom:8px}
+.diff-group-head{display:flex;align-items:center;gap:6px;padding:4px 8px;font-size:11px;font-weight:600;color:var(--text-3)}
+.diff-group-cnt{font-size:10px;padding:0 5px;border-radius:8px;background:var(--bg-sel);color:var(--text-2)}
+.btn-link{border:none;background:none;color:var(--link);font-size:11px;cursor:pointer;padding:0}
+.btn-link:hover{color:var(--link-hover);text-decoration:underline}
+.diff-file-wrap{display:flex;align-items:center;position:relative}
+.diff-file-wrap .diff-file-row{flex:1;min-width:0}
+.diff-stage-btn{flex:none;width:22px;height:22px;margin-right:4px;border-radius:5px;border:1px solid var(--border-3);background:var(--bg-dialog);color:var(--text-2);font-size:12px;line-height:1;cursor:pointer;opacity:0;transition:opacity .12s}
+.diff-file-wrap:hover .diff-stage-btn,.diff-file-wrap.selected .diff-stage-btn{opacity:1}
+.diff-stage-btn:hover{border-color:var(--accent);color:var(--text-max)}
+
+.git-commit-composer{border-top:1px solid var(--border-1);background:var(--bg-dialog);padding:9px 10px;display:flex;flex-direction:column;gap:7px}
+.git-composer-notice{font-size:11px;padding:4px 7px;border-radius:5px;background:var(--ok-bg);color:var(--ok)}
+.git-composer-notice.err{background:var(--danger-bg);color:var(--danger-text)}
+.git-commit-input{width:100%;height:62px;resize:none;background:var(--bg-input);border:1px solid var(--border-3);border-radius:7px;padding:7px 9px;color:var(--text-1);font:12px/1.45 inherit;outline:none}
+.git-commit-input:focus{border-color:var(--accent)}
+.git-commit-opts{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-3)}
+.git-commit-opts label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.git-commit-btns{display:flex;gap:6px}
+.git-commit-btns .btn{flex:1;justify-content:center}
 
 /* ── 第 2 步 W4+（2026-12-01）：模型浮层探测下拉区 ── */
 .term-model-detect{display:flex;flex-direction:column;gap:2px;padding:4px 8px 6px}

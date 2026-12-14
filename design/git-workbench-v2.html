@@ -1,0 +1,1959 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Git 浮窗与工作台管理页面 — v2 重新设计原型</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════════════════
+   SSH Workbench · Git 浮窗 & 工作台 v2 设计系统
+   定位：工业级开发者驾驶舱（Precision Technical Cockpit）
+   兼容 SSH Workbench 暗色/浅色主题令牌体系，零外链依赖
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root {
+  --bg-canvas: #0f1014;
+  --bg-app: #18191e;
+  --bg-panel: #14151a;
+  --bg-elevated: #1e2027;
+  --bg-card: #1b1d24;
+  --bg-input: #101116;
+  --bg-hover: #23262f;
+  --bg-sel: #262c3a;
+  --bg-sel-soft: rgba(76, 143, 214, 0.14);
+
+  --text-max: #ffffff;
+  --text-1: #eceef4;
+  --text-2: #c9cdd8;
+  --text-3: #8e94a4;
+  --text-4: #6c7282;
+
+  --border-1: #2b2e39;
+  --border-2: #22242d;
+  --border-3: #363a47;
+  --border-hi: rgba(255, 255, 255, 0.06);
+
+  --accent: #4c8fd6;
+  --accent-bright: #6aa9ee;
+  --accent-bg: #264c78;
+  --accent-soft: rgba(76, 143, 214, 0.16);
+
+  --ok: #5cd186;
+  --ok-bg: rgba(92, 209, 134, 0.12);
+  --ok-border: rgba(92, 209, 134, 0.34);
+
+  --warn: #e6b95c;
+  --warn-bg: rgba(230, 185, 92, 0.12);
+  --warn-border: rgba(230, 185, 92, 0.36);
+
+  --danger: #ef6f6f;
+  --danger-bg: rgba(239, 111, 111, 0.13);
+  --danger-border: rgba(239, 111, 111, 0.38);
+
+  --mirror: #a78bfa;
+  --mirror-bg: rgba(167, 139, 250, 0.13);
+  --mirror-border: rgba(167, 139, 250, 0.36);
+
+  --diff-add-bg: rgba(63, 185, 80, 0.13);
+  --diff-add-gutter: rgba(63, 185, 80, 0.22);
+  --diff-del-bg: rgba(248, 81, 73, 0.13);
+  --diff-del-gutter: rgba(248, 81, 73, 0.22);
+  --diff-hunk-bg: rgba(76, 143, 214, 0.1);
+
+  --shadow-pop: 0 18px 48px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+  --shadow-stage: 0 24px 64px rgba(0, 0, 0, 0.55);
+
+  --font-sans: 'Segoe UI Variable', 'PingFang SC', 'Microsoft YaHei', -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, ui-monospace, monospace;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #e8ebf1;
+  --bg-app: #f3f5f8;
+  --bg-panel: #f8f9fb;
+  --bg-elevated: #ffffff;
+  --bg-card: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: #eaedf3;
+  --bg-sel: #dfe8f5;
+  --bg-sel-soft: rgba(47, 111, 176, 0.11);
+
+  --text-max: #11141a;
+  --text-1: #1b2028;
+  --text-2: #414854;
+  --text-3: #68707f;
+  --text-4: #8790a0;
+
+  --border-1: #d4d8e1;
+  --border-2: #e2e5ec;
+  --border-3: #c3c9d5;
+  --border-hi: rgba(255, 255, 255, 0.8);
+
+  --accent: #2b6cb0;
+  --accent-bright: #1e5794;
+  --accent-bg: #2b6cb0;
+  --accent-soft: rgba(43, 108, 176, 0.12);
+
+  --ok: #1a7f37;
+  --ok-bg: rgba(26, 127, 55, 0.1);
+  --ok-border: rgba(26, 127, 55, 0.3);
+
+  --warn: #9a6700;
+  --warn-bg: rgba(154, 103, 0, 0.1);
+  --warn-border: rgba(154, 103, 0, 0.32);
+
+  --danger: #c9372c;
+  --danger-bg: rgba(201, 55, 44, 0.1);
+  --danger-border: rgba(201, 55, 44, 0.32);
+
+  --mirror: #6d4aff;
+  --mirror-bg: rgba(109, 74, 255, 0.1);
+  --mirror-border: rgba(109, 74, 255, 0.3);
+
+  --diff-add-bg: rgba(26, 127, 55, 0.1);
+  --diff-add-gutter: rgba(26, 127, 55, 0.18);
+  --diff-del-bg: rgba(201, 55, 44, 0.1);
+  --diff-del-gutter: rgba(201, 55, 44, 0.18);
+  --diff-hunk-bg: rgba(43, 108, 176, 0.08);
+
+  --shadow-pop: 0 18px 42px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --shadow-stage: 0 20px 52px rgba(15, 23, 42, 0.14);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg-canvas);
+  background-image:
+    radial-gradient(circle at 18% 0%, rgba(76, 143, 214, 0.08), transparent 45%),
+    radial-gradient(circle at 86% 10%, rgba(167, 139, 250, 0.06), transparent 42%);
+  color: var(--text-1);
+  font: 13px/1.5 var(--font-sans);
+  min-height: 100vh;
+  padding: 18px 20px 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* ── 顶部原型控制器（演示各种视角与场景） ── */
+.proto-bar {
+  width: 1340px;
+  max-width: 100%;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-1);
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.proto-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 12px;
+  border-right: 1px solid var(--border-1);
+}
+.proto-brand .dot {
+  width: 9px; height: 9px; border-radius: 3px;
+  background: linear-gradient(135deg, var(--accent), var(--mirror));
+  box-shadow: 0 0 10px rgba(76, 143, 214, 0.5);
+}
+.proto-brand b { font-size: 13px; letter-spacing: 0.01em; }
+.proto-brand span { font-size: 11px; color: var(--text-3); }
+
+.seg-group {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-input);
+  border: 1px solid var(--border-1);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+.seg-label {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-right: 4px;
+}
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.seg-btn:hover { color: var(--text-1); background: var(--bg-hover); }
+.seg-btn.active {
+  background: var(--bg-sel);
+  color: var(--text-max);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.spacer { flex: 1; }
+
+/* ── 通用按钮与徽章 ── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-3);
+  background: var(--bg-elevated);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+.btn:hover { color: var(--text-1); border-color: var(--accent); background: var(--bg-hover); }
+.btn.sm { height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: 6px; }
+.btn.xs { height: 21px; padding: 0 6px; font-size: 11px; border-radius: 5px; }
+.btn.primary {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: #fff;
+}
+.btn.primary:hover { filter: brightness(1.12); }
+.btn.ok {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+.btn.warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+.btn.danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-3);
+}
+.btn.ghost:hover { background: var(--bg-hover); color: var(--text-1); }
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-1);
+  background: var(--bg-input);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.pill.ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-border); }
+.pill.warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-border); }
+.pill.danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+.pill.mirror { color: var(--mirror); background: var(--mirror-bg); border-color: var(--mirror-border); }
+.pill.accent { color: var(--accent-bright); background: var(--accent-soft); border-color: rgba(76, 143, 214, 0.35); }
+
+/* ── 主应用舞台 ── */
+.stage {
+  width: 1340px;
+  max-width: 100%;
+  height: 790px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-1);
+  border-radius: 12px;
+  box-shadow: var(--shadow-stage);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+/* 顶部虚拟窗口标签栏（SSH Workbench 壳） */
+.app-tabbar {
+  height: 36px;
+  background: var(--bg-app);
+  border-bottom: 1px solid var(--border-2);
+  display: flex;
+  align-items: flex-end;
+  padding: 0 10px;
+  gap: 4px;
+  user-select: none;
+}
+.app-tab {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px 7px 0 0;
+  border: 1px solid transparent;
+  border-bottom: none;
+  color: var(--text-3);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.app-tab:hover { color: var(--text-1); background: rgba(255,255,255,0.03); }
+.app-tab.active {
+  background: var(--bg-panel);
+  color: var(--text-max);
+  border-color: var(--border-1);
+  position: relative;
+}
+.app-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: -1px;
+  height: 2px;
+  background: var(--bg-panel);
+}
+.app-tab .status-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--ok);
+  box-shadow: 0 0 6px var(--ok);
+}
+.app-tab .git-ico { color: var(--accent-bright); font-weight: 700; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   视图 A：任务终端内 · 全新 Git 交互浮窗（Popover）
+   ═══════════════════════════════════════════════════════════════════════════ */
+.view { display: none; flex: 1; min-height: 0; flex-direction: column; }
+.view.active { display: flex; }
+
+.term-strip {
+  height: 36px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-1);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: relative;
+  z-index: 20;
+}
+.term-cwd {
+  font-size: 11.5px;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.term-cwd b { color: var(--text-1); font-weight: 600; }
+
+/* 新的 Git 胶囊锚点：统一覆盖 Local / Remote / Mirror L / Worktree */
+.git-capsule-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.git-capsule {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-3);
+  background: var(--bg-card);
+  color: var(--text-1);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.git-capsule:hover, .git-capsule.open {
+  border-color: var(--accent);
+  background: var(--bg-sel);
+}
+.git-capsule .mode-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.git-capsule .mode-tag.mirror { background: var(--mirror-bg); color: var(--mirror); border: 1px solid var(--mirror-border); }
+.git-capsule .mode-tag.local { background: var(--accent-soft); color: var(--accent-bright); border: 1px solid rgba(76,143,214,0.3); }
+.git-capsule .mode-tag.remote { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-border); }
+.git-capsule .sep { width: 1px; height: 12px; background: var(--border-3); }
+.git-capsule .cnt-dirty { color: var(--warn); font-weight: 600; }
+.git-capsule .cnt-ahead { color: var(--ok); font-weight: 600; }
+.git-capsule .cnt-behind { color: var(--danger); font-weight: 600; }
+
+/* 全新 Git 指挥浮窗（宽 430px，分层：头部拓扑 + 快捷 Tab[变更提交/分支/同步] + 命令回显条） */
+.git-popover {
+  position: absolute;
+  top: 32px;
+  right: 0;
+  width: 446px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-3);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  animation: popIn 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  z-index: 40;
+}
+.git-popover.hidden { display: none; }
+@keyframes popIn {
+  from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.pop-head {
+  padding: 11px 13px 10px;
+  border-bottom: 1px solid var(--border-2);
+  background: linear-gradient(180deg, rgba(255,255,255,0.025), transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.pop-head-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pop-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-max);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 三段式同步拓扑可视化条（工作区 -> 本地分支 -> 远端/Home） */
+.topo-strip {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr auto 1fr;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-2);
+  border-radius: 8px;
+  padding: 7px 9px;
+}
+.topo-node {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.topo-node .k { font-size: 10px; color: var(--text-4); text-transform: uppercase; letter-spacing: 0.04em; }
+.topo-node .v { font-size: 11.5px; color: var(--text-1); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topo-node .sub { font-size: 10.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topo-arrow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 10px;
+  color: var(--text-3);
+  padding: 0 3px;
+}
+.topo-arrow .line { font-family: var(--font-mono); letter-spacing: -1px; color: var(--border-3); }
+
+/* 预警横幅（远端检出分支不同 / 故障转移 IPv6 / 离线） */
+.alert-bar {
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 1.4;
+}
+.alert-bar.warn { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); }
+.alert-bar.mirror { background: var(--mirror-bg); border: 1px solid var(--mirror-border); color: var(--mirror); }
+.alert-bar.danger { background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--danger); }
+
+/* 浮窗内部分页 Tab */
+.pop-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border-2);
+  padding: 0 10px;
+  gap: 4px;
+  background: var(--bg-panel);
+}
+.pop-tab {
+  border: none;
+  background: none;
+  color: var(--text-3);
+  font-size: 11.5px;
+  padding: 7px 10px;
+  cursor: pointer;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.pop-tab:hover { color: var(--text-1); }
+.pop-tab.active { color: var(--text-max); font-weight: 600; }
+.pop-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 6px; right: 6px; bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+.pop-tab .count {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--bg-sel);
+  color: var(--text-2);
+}
+
+.pop-pane { display: none; flex-direction: column; }
+.pop-pane.active { display: flex; }
+
+.pop-files {
+  max-height: 188px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pop-file-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.pop-file-row:hover { background: var(--bg-hover); }
+.pop-file-row input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+.st-badge {
+  width: 16px; height: 16px; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 700; flex: none;
+}
+.st-badge.M { background: var(--warn-bg); color: var(--warn); }
+.st-badge.A { background: var(--ok-bg); color: var(--ok); }
+.st-badge.D { background: var(--danger-bg); color: var(--danger); }
+.st-badge.U { background: var(--accent-soft); color: var(--accent-bright); }
+.pop-file-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
+.pop-file-stat { font-size: 10.5px; color: var(--text-4); flex: none; }
+.pop-file-stat .add { color: var(--ok); }
+.pop-file-stat .del { color: var(--danger); }
+
+/* 浮窗内快速提交盒 */
+.quick-commit {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-2);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.qc-input {
+  width: 100%;
+  background: var(--bg-input);
+  border: 1px solid var(--border-3);
+  border-radius: 7px;
+  padding: 6px 9px;
+  color: var(--text-1);
+  font-size: 12px;
+  outline: none;
+}
+.qc-input:focus { border-color: var(--accent); }
+.qc-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 浮窗内快速切分支 */
+.pop-branches {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pop-branch-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.pop-branch-item:hover { background: var(--bg-hover); }
+.pop-branch-item.cur { background: var(--bg-sel); color: var(--text-max); }
+
+/* 浮窗内同步动作面板 */
+.pop-sync-grid {
+  padding: 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.sync-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-1);
+  border-radius: 8px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.14s ease;
+}
+.sync-card:hover { border-color: var(--accent); background: var(--bg-hover); }
+.sync-card b { font-size: 12px; color: var(--text-1); display: flex; align-items: center; gap: 6px; }
+.sync-card span { font-size: 11px; color: var(--text-3); }
+
+/* 浮窗底栏（实时命令反馈 + 展开完整工作台） */
+.pop-foot {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-2);
+  background: var(--bg-app);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cmd-echo {
+  padding: 6px 10px;
+  background: #0d0f14;
+  border-top: 1px solid var(--border-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ok);
+  display: none;
+  white-space: pre-wrap;
+  max-height: 76px;
+  overflow-y: auto;
+}
+.cmd-echo.show { display: block; }
+.cmd-echo.err { color: var(--danger); }
+
+/* 模拟终端背景区 */
+.term-body {
+  flex: 1;
+  background: #0e1015;
+  padding: 18px 20px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #b7c0d0;
+  overflow: hidden;
+  position: relative;
+}
+[data-theme="light"] .term-body { background: #1a1d24; }
+.term-line .p { color: #5cd186; }
+.term-line .b { color: #6aa9ee; }
+.term-line .dim { color: #677083; }
+.term-hint-card {
+  position: absolute;
+  left: 20px;
+  bottom: 20px;
+  width: 460px;
+  background: rgba(24, 26, 33, 0.92);
+  border: 1px solid var(--border-3);
+  border-radius: 10px;
+  padding: 12px 14px;
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.term-hint-card b { color: #fff; display: block; margin-bottom: 4px; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   视图 B & C：全新 Git 管理工作台（一体式顶栏 + 左导航 + 主区[变更提交 / 历史图谱]）
+   ═══════════════════════════════════════════════════════════════════════════ */
+.wb-header {
+  height: 46px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-1);
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.wb-repo-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-3);
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--text-1);
+}
+.wb-repo-select .path { color: var(--text-3); font-size: 11px; }
+
+.wb-mode-tabs {
+  display: inline-flex;
+  background: var(--bg-input);
+  border: 1px solid var(--border-1);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+.wb-mode-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-mode-tab:hover { color: var(--text-1); }
+.wb-mode-tab.active {
+  background: var(--bg-sel);
+  color: var(--text-max);
+  font-weight: 600;
+}
+
+/* 镜像/同步状态条（工作台顶部可折叠状态带，仅在镜像/异常态高亮显示） */
+.wb-topo-banner {
+  background: var(--bg-app);
+  border-bottom: 1px solid var(--border-2);
+  padding: 7px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+}
+.wb-topo-banner.hidden { display: none; }
+.wb-topo-flow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.wb-topo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-1);
+  color: var(--text-1);
+}
+
+/* 工作台主体布局 */
+.wb-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* 左栏：分支 / Stash / 远程（可折叠） */
+.wb-sidebar {
+  width: 244px;
+  min-width: 244px;
+  border-right: 1px solid var(--border-1);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.side-search {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-2);
+  display: flex;
+  gap: 6px;
+}
+.side-search input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-3);
+  border-radius: 6px;
+  padding: 0 8px;
+  color: var(--text-1);
+  font-size: 11.5px;
+  outline: none;
+}
+.side-search input:focus { border-color: var(--accent); }
+
+.side-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 0;
+}
+.side-sec-head {
+  padding: 6px 12px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-4);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.side-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  position: relative;
+}
+.side-item:hover { background: var(--bg-hover); color: var(--text-1); }
+.side-item.current {
+  background: var(--bg-sel);
+  color: var(--text-max);
+  font-weight: 600;
+}
+.side-item.current::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 4px; bottom: 4px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+.side-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-item .act { opacity: 0; font-size: 11px; color: var(--text-3); }
+.side-item:hover .act { opacity: 1; }
+
+/* ── 子视图 1：变更与提交（Changes & Commit） ── */
+.wb-subview { display: none; flex: 1; min-width: 0; min-height: 0; }
+.wb-subview.active { display: flex; }
+
+.changes-col {
+  width: 340px;
+  min-width: 320px;
+  border-right: 1px solid var(--border-1);
+  background: var(--bg-app);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.changes-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chg-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.chg-file {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 12px;
+  border: 1px solid transparent;
+}
+.chg-file:hover { background: var(--bg-hover); }
+.chg-file.sel { background: var(--bg-sel); border-color: rgba(76, 143, 214, 0.35); }
+.chg-file .fname { color: var(--text-1); font-weight: 500; }
+.chg-file .fdir { color: var(--text-4); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.chg-file .fops { display: none; gap: 4px; }
+.chg-file:hover .fops, .chg-file.sel .fops { display: inline-flex; }
+
+/* 提交构造区（底部常驻） */
+.commit-composer {
+  border-top: 1px solid var(--border-1);
+  background: var(--bg-elevated);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.commit-composer textarea {
+  width: 100%;
+  height: 68px;
+  resize: none;
+  background: var(--bg-input);
+  border: 1px solid var(--border-3);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text-1);
+  font: 12px/1.5 var(--font-sans);
+  outline: none;
+}
+.commit-composer textarea:focus { border-color: var(--accent); }
+.commit-opts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.commit-opts label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.commit-btns { display: flex; gap: 6px; }
+.commit-btns .btn { flex: 1; }
+
+/* 右侧 Diff 阅读器 */
+.diff-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+}
+.diff-head {
+  height: 38px;
+  border-bottom: 1px solid var(--border-2);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-app);
+}
+.diff-code {
+  flex: 1;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.diff-line {
+  display: grid;
+  grid-template-columns: 44px 44px 20px 1fr;
+  padding: 0 12px 0 0;
+  white-space: pre;
+}
+.diff-line .ln {
+  text-align: right;
+  padding: 0 8px;
+  color: var(--text-4);
+  user-select: none;
+  font-size: 11px;
+}
+.diff-line .sg { text-align: center; user-select: none; }
+.diff-line.hunk { background: var(--diff-hunk-bg); color: var(--accent-bright); padding-top: 3px; padding-bottom: 3px; }
+.diff-line.add { background: var(--diff-add-bg); color: var(--text-1); }
+.diff-line.add .ln { background: var(--diff-add-gutter); color: var(--ok); }
+.diff-line.add .sg { color: var(--ok); }
+.diff-line.del { background: var(--diff-del-bg); color: var(--text-2); }
+.diff-line.del .ln { background: var(--diff-del-gutter); color: var(--danger); }
+.diff-line.del .sg { color: var(--danger); }
+
+/* ── 子视图 2：历史与图谱（History & Graph） ── */
+.history-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+}
+.history-toolbar {
+  height: 38px;
+  border-bottom: 1px solid var(--border-2);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-app);
+}
+.history-toolbar input {
+  width: 260px;
+  height: 26px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-3);
+  border-radius: 6px;
+  padding: 0 9px;
+  color: var(--text-1);
+  font-size: 12px;
+  outline: none;
+}
+.history-list {
+  flex: 1;
+  overflow-y: auto;
+}
+.commit-item {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 6px;
+  border-bottom: 1px solid rgba(255,255,255,0.025);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.commit-item:hover { background: var(--bg-hover); }
+.commit-item.sel { background: var(--bg-sel); }
+.graph-svg { width: 48px; height: 36px; flex: none; display: block; }
+.c-hash { font-size: 11.5px; color: var(--accent-bright); width: 62px; flex: none; }
+.c-refs { display: inline-flex; gap: 4px; flex: none; }
+.c-msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
+.c-author { font-size: 11px; color: var(--text-3); flex: none; }
+.c-time { font-size: 11px; color: var(--text-4); width: 78px; text-align: right; flex: none; }
+
+.detail-col {
+  width: 390px;
+  min-width: 360px;
+  border-left: 1px solid var(--border-1);
+  background: var(--bg-app);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.detail-card {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.detail-card h4 { font-size: 13px; color: var(--text-max); line-height: 1.45; }
+.detail-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--text-3); align-items: center; }
+
+/* 工作台底栏（实时 Git 命令反馈条） */
+.wb-status-bar {
+  height: 28px;
+  background: var(--bg-app);
+  border-top: 1px solid var(--border-1);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.wb-status-bar .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+
+/* 底部设计说明卡 */
+.design-notes {
+  width: 1340px;
+  max-width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+.note-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-1);
+  border-radius: 10px;
+  padding: 11px 13px;
+}
+.note-card h5 {
+  font-size: 12px;
+  color: var(--text-max);
+  margin-bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.note-card p { font-size: 11.5px; color: var(--text-3); line-height: 1.55; }
+.note-card .tag { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-bright); }
+
+@media (max-width: 1100px) {
+  .design-notes { grid-template-columns: repeat(2, 1fr); }
+  .wb-sidebar { display: none; }
+}
+</style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+     原型演示控制器：可真实切换视角、项目场景、主题
+     ═══════════════════════════════════════════════════════════════════════════ -->
+<div class="proto-bar">
+  <div class="proto-brand">
+    <span class="dot"></span>
+    <div>
+      <b>Git 浮窗 & 工作台 v2</b>
+      <span>SSH Workbench 交互原型</span>
+    </div>
+  </div>
+
+  <div style="display:flex;align-items:center;gap:6px">
+    <span class="seg-label">页面视角</span>
+    <div class="seg-group" id="viewSwitch">
+      <button class="seg-btn active" data-view="popover">⑂ 终端 Git 浮窗</button>
+      <button class="seg-btn" data-view="changes">✦ 工作台 · 变更与提交</button>
+      <button class="seg-btn" data-view="history">◷ 工作台 · 历史与图谱</button>
+    </div>
+  </div>
+
+  <div style="display:flex;align-items:center;gap:6px">
+    <span class="seg-label">使用场景</span>
+    <div class="seg-group" id="scenarioSwitch">
+      <button class="seg-btn active" data-sc="mirror-ok">模式 L · 镜像正常</button>
+      <button class="seg-btn" data-sc="mirror-warn">模式 L · 分叉+异分支+IPv6故障转移</button>
+      <button class="seg-btn" data-sc="local">本地项目</button>
+      <button class="seg-btn" data-sc="remote">远端模式 R</button>
+    </div>
+  </div>
+
+  <div class="spacer"></div>
+  <button class="btn sm" id="themeBtn">☀ 切换浅色</button>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+     主舞台：模拟 SSH Workbench 窗口
+     ═══════════════════════════════════════════════════════════════════════════ -->
+<div class="stage">
+  <!-- 顶层虚拟 Tab 栏 -->
+  <div class="app-tabbar">
+    <div class="app-tab active" id="tabTerm" data-jump="popover">
+      <span class="status-dot"></span>
+      <span>任务 · 重构镜像桥路由</span>
+    </div>
+    <div class="app-tab" id="tabGit" data-jump="changes">
+      <span class="git-ico">⑂</span>
+      <span>Git · ssh-workbench</span>
+      <span class="pill warn" style="padding:1px 6px;font-size:10px" id="tabDirtyCount">4</span>
+    </div>
+    <div class="app-tab" style="margin-left:auto;color:var(--text-4);cursor:default">
+      <span class="mono" style="font-size:11px" id="shellRouteBadge">MODE L · 本地镜像</span>
+    </div>
+  </div>
+
+  <!-- ───────────────────────────────────────────────────────────────────────
+       视角 A：任务终端内 Git 浮窗（不离开终端即可完成 80% 高频 Git 动作）
+       ─────────────────────────────────────────────────────────────────────── -->
+  <div class="view active" id="view-popover">
+    <div class="term-strip">
+      <div class="term-cwd">
+        <span class="pill accent" style="font-size:10px">Claude</span>
+        <b class="mono" id="stripPath">D:\WorkWithAI\mirrors\ssh-workbench</b>
+        <span style="color:var(--text-4)">·</span>
+        <span class="mono" style="color:var(--text-3)">context 38%</span>
+      </div>
+      <div class="spacer"></div>
+
+      <!-- 新的统一 Git 状态胶囊（所有项目形态共用，点击展开指挥浮窗） -->
+      <div class="git-capsule-anchor">
+        <button class="git-capsule open" id="capsuleBtn">
+          <span class="mode-tag mirror" id="capModeTag">镜像 L</span>
+          <span class="mono" style="font-weight:600" id="capBranch">feature/local-agent-dev-mode</span>
+          <span class="sep"></span>
+          <span class="mono cnt-ahead" id="capAhead">↑2</span>
+          <span class="mono cnt-behind" id="capBehind" style="display:none">↓1</span>
+          <span class="mono cnt-dirty" id="capDirty">●4</span>
+        </button>
+
+        <!-- 全新 Git 指挥浮窗 -->
+        <div class="git-popover" id="gitPopover">
+          <!-- 1. 头部 + 三段式拓扑条 -->
+          <div class="pop-head">
+            <div class="pop-head-top">
+              <div class="pop-title">
+                <span>⑂ ssh-workbench</span>
+                <span class="pill mirror" id="popModePill">模式 L 本地镜像</span>
+              </div>
+              <div class="spacer"></div>
+              <button class="btn xs ghost" id="popRefreshBtn" title="重新检测分支与远端状态">⟳ 刷新</button>
+              <button class="btn xs" id="popCloseBtn" title="收起浮窗">✕</button>
+            </div>
+
+            <!-- 三段拓扑：工作区 -> 本地分支 -> 远端/Home -->
+            <div class="topo-strip" id="popTopoStrip">
+              <div class="topo-node">
+                <span class="k">工作区</span>
+                <span class="v mono" id="topoWorkVal" style="color:var(--warn)">4 文件改动</span>
+                <span class="sub" id="topoWorkSub">2 已暂存 · 2 未暂存</span>
+              </div>
+              <div class="topo-arrow">
+                <span class="mono" style="color:var(--accent-bright)">commit</span>
+                <span class="line">──▶</span>
+              </div>
+              <div class="topo-node">
+                <span class="k" id="topoMidKey">本地镜像</span>
+                <span class="v mono" id="topoMidVal">feature/local...</span>
+                <span class="sub mono" id="topoMidSub">↑2 待推 · 已对齐</span>
+              </div>
+              <div class="topo-arrow">
+                <span class="mono" style="color:var(--mirror)" id="topoSyncArrow">push/pull</span>
+                <span class="line">◀─▶</span>
+              </div>
+              <div class="topo-node">
+                <span class="k" id="topoEndKey">远端 Home</span>
+                <span class="v mono" id="topoEndVal">origin/feature...</span>
+                <span class="sub" id="topoEndSub">检出一致 · 可直推</span>
+              </div>
+            </div>
+
+            <!-- 场景预警条（异分支/故障转移时动态显示） -->
+            <div class="alert-bar warn" id="popAlertWarn" style="display:none">
+              <span>⚠</span>
+              <span style="flex:1"><b>远端当前检出 main</b>（与镜像分支不同）：推送将更新远端分支引用，不会改动远端工作区。</span>
+            </div>
+            <div class="alert-bar mirror" id="popAlertFailover" style="display:none">
+              <span>⇄</span>
+              <span style="flex:1"><b>链路已故障转移</b>：主地址不可达，当前经备选 IPv6 <code class="mono">2001:db8::1</code> 透明同步（镜像不重建）。</span>
+            </div>
+          </div>
+
+          <!-- 2. 浮窗内三功能分区 Tab -->
+          <div class="pop-tabs" id="popTabs">
+            <button class="pop-tab active" data-pane="pane-changes">变更与提交 <span class="count" id="popFilesCnt">4</span></button>
+            <button class="pop-tab" data-pane="pane-sync">同步与远端</button>
+            <button class="pop-tab" data-pane="pane-branches">快捷切分支</button>
+          </div>
+
+          <!-- 分区 1：浮窗内直接勾选暂存 + 一行提交/推送 -->
+          <div class="pop-pane active" id="pane-changes">
+            <div class="pop-files" id="popFileList"></div>
+            <div class="quick-commit">
+              <input class="qc-input" id="popCommitInput" placeholder="输入提交说明（例如：fix(mirror): 清理半成品目录）" value="fix(mirror): 补齐边界校验与故障转移脱敏">
+              <div class="qc-actions">
+                <button class="btn sm primary" id="popCommitBtn" style="flex:1">✓ 提交已选 (<span id="popSelCnt">2</span>)</button>
+                <button class="btn sm ok" id="popCommitPushBtn">⇪ 提交并推送</button>
+                <button class="btn sm" id="popStashBtn" title="将所有改动存入 Stash">◫ Stash</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 分区 2：同步与远端操作 -->
+          <div class="pop-pane" id="pane-sync">
+            <div class="pop-sync-grid">
+              <button class="sync-card" data-cmd="git pull --rebase">
+                <b>⇩ 同步镜像 <span class="pill accent" style="font-size:10px">pull --rebase</span></b>
+                <span>拉取远端最新提交并变基当前分支</span>
+              </button>
+              <button class="sync-card" data-cmd="git push origin HEAD">
+                <b>⇪ 推送到远端 <span class="pill ok" style="font-size:10px">push HEAD</span></b>
+                <span>将本地提交推回源端（遇脏工作区拒收保护）</span>
+              </button>
+              <button class="sync-card" data-cmd="git fetch origin --prune">
+                <b>⟳ 仅 Fetch 远端</b>
+                <span>刷新远端分支引用与 ahead/behind 计数</span>
+              </button>
+              <button class="sync-card" data-cmd="git stash push -u">
+                <b>◫ 暂存工作区</b>
+                <span>保存当前未提交改动以便切分支或同步</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 分区 3：快捷分支切换 -->
+          <div class="pop-pane" id="pane-branches">
+            <div class="pop-branches" id="popBranchList"></div>
+          </div>
+
+          <!-- 3. 实时命令执行回显条 -->
+          <div class="cmd-echo" id="popCmdEcho"></div>
+
+          <!-- 4. 底栏：打开完整工作台 -->
+          <div class="pop-foot">
+            <span style="font-size:11px;color:var(--text-3)">需要看完整 Diff、多泳道图谱或合并？</span>
+            <div class="spacer"></div>
+            <button class="btn sm primary" id="openWorkbenchBtn">展开 Git 工作台 ↗</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 模拟终端内容区 -->
+    <div class="term-body">
+      <div class="term-line"><span class="p">claude</span> <span class="b">~/mirrors/ssh-workbench</span> <span class="dim">(feature/local-agent-dev-mode)</span></div>
+      <div class="term-line">&gt; npm run typecheck &amp;&amp; npx vitest run src/main/__tests__/git-mirror.test.ts</div>
+      <div class="term-line"><span class="p">✓</span> tsc --noEmit (node / web / server) passed in 4.2s</div>
+      <div class="term-line"><span class="p">✓</span> src/main/__tests__/git-mirror.test.ts (21 tests) 312ms</div>
+      <div class="term-line"><span class="dim">─────────────────────────────────────────────────────────────────────────</span></div>
+      <div class="term-line">Ready. 右上角点击 <span class="b">[镜像 L | feature/local-agent-dev-mode | ↑2 ●4]</span> 可随时收起/展开新浮窗。</div>
+
+      <div class="term-hint-card">
+        <b>设计改进点（终端内浮窗）</b>
+        ① <b>不再只是只读信息卡</b>：在浮窗内即可勾选文件、写一行提交说明、直接提交或「提交并推送」、一键切分支/Stash，覆盖 80% 终端开发高频动作。<br>
+        ② <b>三段式拓扑一目了然</b>：用「工作区 → 本地镜像 → 远端 Home」替代枯燥 k/v 文本，异分支与 IPv6 故障转移直接高亮预警。<br>
+        ③ <b>就地命令回显</b>：点击同步/推送/提交后浮窗不消失，底部直接展示真实 git 命令与结果，告别角落报错 toast。
+      </div>
+    </div>
+  </div>
+
+  <!-- ───────────────────────────────────────────────────────────────────────
+       视角 B & C：全新 Git 管理工作台（变更与提交 / 历史与图谱 一体化）
+       ─────────────────────────────────────────────────────────────────────── -->
+  <div class="view" id="view-workbench">
+    <!-- 统一工作台顶栏 -->
+    <div class="wb-header">
+      <div class="wb-repo-select">
+        <span>📁</span>
+        <b>ssh-workbench</b>
+        <span class="path mono" id="wbRepoPath">D:\WorkWithAI\mirrors\ssh-workbench</span>
+        <span class="pill mirror" id="wbModePill">模式 L</span>
+      </div>
+
+      <!-- 主区双视图切换（彻底合并旧版割裂的 GitPanel 与 DiffReview） -->
+      <div class="wb-mode-tabs" id="wbModeTabs">
+        <button class="wb-mode-tab active" data-sub="changes">✦ 变更与提交 <span class="pill warn" style="padding:1px 6px;font-size:10px" id="wbChgBadge">4</span></button>
+        <button class="wb-mode-tab" data-sub="history">◷ 历史与图谱</button>
+      </div>
+
+      <div class="spacer"></div>
+
+      <button class="btn sm" id="wbFetchBtn">⟳ Fetch</button>
+      <button class="btn sm" id="wbPullBtn">⇩ Pull <span class="mono" style="color:var(--danger)" id="wbBehindMini"></span></button>
+      <button class="btn sm primary" id="wbPushBtn">⇪ Push <span class="mono" id="wbAheadMini">↑2</span></button>
+    </div>
+
+    <!-- 镜像模式 / 异常态拓扑横幅（普通本地干净态自动隐藏，不占空间） -->
+    <div class="wb-topo-banner" id="wbTopoBanner">
+      <div class="wb-topo-flow">
+        <span class="wb-topo-chip"><span style="color:var(--mirror)">●</span> 本地镜像 <b class="mono">feature/local-agent-dev-mode</b></span>
+        <span class="mono" style="color:var(--text-4)">⇄</span>
+        <span class="wb-topo-chip" id="wbRemoteChip">远端 Home · 检出 <b class="mono" id="wbRemoteBranch">feature/local-agent-dev-mode</b></span>
+      </div>
+      <span class="pill warn" id="wbWarnChip" style="display:none">⚠ 远端检出 main · 推送不改远端工作区</span>
+      <span class="pill mirror" id="wbFailoverChip" style="display:none">⇄ 已故障转移至 IPv6 2001:db8::1</span>
+      <div class="spacer"></div>
+      <span style="color:var(--text-4)" class="mono">autocrlf=false · updateInstead 单写者保护</span>
+    </div>
+
+    <!-- 工作台主体 -->
+    <div class="wb-main">
+      <!-- 左侧统一导航栏：分支 / 远程 / Stash -->
+      <aside class="wb-sidebar">
+        <div class="side-search">
+          <input placeholder="筛选分支 / Stash…" id="branchFilter">
+          <button class="btn xs primary" id="newBranchBtn" title="基于当前分支新建">＋</button>
+        </div>
+        <div class="side-scroll" id="sideBranchTree">
+          <div class="side-sec-head"><span>本地分支</span><span class="mono">3</span></div>
+          <div class="side-item current" data-branch="feature/local-agent-dev-mode">
+            <span style="color:var(--ok)">●</span>
+            <span class="name mono">feature/local-agent-dev-mode</span>
+            <span class="pill ok" style="padding:1px 5px;font-size:10px">↑2</span>
+          </div>
+          <div class="side-item" data-branch="feature/forward-rules-panel">
+            <span style="color:var(--text-4)">○</span>
+            <span class="name mono">feature/forward-rules-panel</span>
+            <span class="act">切换</span>
+          </div>
+          <div class="side-item" data-branch="main">
+            <span style="color:var(--text-4)">○</span>
+            <span class="name mono">main</span>
+            <span class="pill warn" style="padding:1px 5px;font-size:10px">↓15</span>
+          </div>
+
+          <div class="side-sec-head" style="margin-top:8px"><span>远端 · origin</span><span class="mono">2</span></div>
+          <div class="side-item" data-branch="origin/feature/local-agent-dev-mode">
+            <span style="color:var(--mirror)">☁</span>
+            <span class="name mono">origin/feature/local-agent-dev-mode</span>
+          </div>
+          <div class="side-item" data-branch="origin/main">
+            <span style="color:var(--mirror)">☁</span>
+            <span class="name mono">origin/main</span>
+          </div>
+
+          <div class="side-sec-head" style="margin-top:8px"><span>Stash 暂存栈</span><span class="mono">2</span></div>
+          <div class="side-item" data-stash="0">
+            <span style="color:var(--warn)">◫</span>
+            <span class="name">stash@{0}: WIP 终端配色试验</span>
+            <span class="act">恢复</span>
+          </div>
+          <div class="side-item" data-stash="1">
+            <span style="color:var(--warn)">◫</span>
+            <span class="name">stash@{1}: 调试 plink 参数</span>
+            <span class="act">恢复</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 子视图 1：变更与提交（Changes & Commit + 内联 Diff 阅读器） -->
+      <div class="wb-subview active" id="sub-changes">
+        <div class="changes-col">
+          <div class="changes-list" id="wbChangesList"></div>
+          <div class="commit-composer">
+            <textarea id="wbCommitMsg" placeholder="输入提交说明（第一行为标题，空一行可写详细说明）…">fix(mirror): 补齐路径边界校验、密码脱敏与存量任务路由</textarea>
+            <div class="commit-opts">
+              <label><input type="checkbox" id="amendCheck"> 追加到上次提交 (Amend)</label>
+              <div class="spacer"></div>
+              <span class="mono" id="stagedSummary">已暂存 2 / 4</span>
+            </div>
+            <div class="commit-btns">
+              <button class="btn primary" id="wbCommitBtn">✓ 提交</button>
+              <button class="btn ok" id="wbCommitPushBtn">⇪ 提交并推送</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="diff-pane">
+          <div class="diff-head">
+            <span class="st-badge M" id="diffBadge">M</span>
+            <b class="mono" style="font-size:12px" id="diffFilePath">src/main/git-mirror.ts</b>
+            <span class="mono" style="font-size:11px" id="diffFileStat"><span style="color:var(--ok)">+42</span> <span style="color:var(--danger)">-9</span></span>
+            <div class="spacer"></div>
+            <button class="btn xs" id="diffStageToggle">取消暂存</button>
+            <button class="btn xs danger" id="diffDiscardBtn">放弃修改</button>
+          </div>
+          <div class="diff-code" id="diffCodeView"></div>
+        </div>
+      </div>
+
+      <!-- 子视图 2：历史与图谱（多泳道 SVG Graph + 详情与文件 Diff） -->
+      <div class="wb-subview" id="sub-history">
+        <div class="history-col">
+          <div class="history-toolbar">
+            <input placeholder="按提交信息 / Hash / 作者搜索…" id="logSearch">
+            <span class="pill accent">当前分支</span>
+            <span class="pill">全部提交 · 15</span>
+            <div class="spacer"></div>
+            <span style="font-size:11px;color:var(--text-4)">点击提交查看右侧改动与 Diff</span>
+          </div>
+          <div class="history-list" id="historyList"></div>
+        </div>
+
+        <div class="detail-col">
+          <div class="detail-card" id="commitDetailHead">
+            <h4 id="detMsg">feat(ssh): 连接档案多端点故障转移——主链路不通依序试备选地址</h4>
+            <div class="detail-meta">
+              <code class="mono" style="color:var(--accent-bright)" id="detHash">919f2d2</code>
+              <span id="detAuthor">Haitao LIU</span>
+              <span>·</span>
+              <span id="detTime">今天 22:40</span>
+            </div>
+            <div style="display:flex;gap:6px;margin-top:4px">
+              <button class="btn xs" id="detCherryBtn">🍒 Cherry-pick</button>
+              <button class="btn xs" id="detRevertBtn">↩ Revert</button>
+              <button class="btn xs" id="detCopyHash">复制 Hash</button>
+            </div>
+          </div>
+          <div style="padding:8px;overflow-y:auto;flex:1" id="detFileList"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 工作台底部状态与命令反馈条 -->
+    <div class="wb-status-bar">
+      <span class="dot" id="wbStatusDot"></span>
+      <span class="mono" id="wbStatusText">就绪 · 上次命令：git status --porcelain (0 · 18ms)</span>
+      <div class="spacer"></div>
+      <span class="mono">ESC 关闭浮层 · Ctrl+Enter 快速提交</span>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+     四大核心设计决策说明
+     ═══════════════════════════════════════════════════════════════════════════ -->
+<div class="design-notes">
+  <div class="note-card">
+    <h5><span class="tag">01</span> 浮窗升格为「轻量指挥舱」</h5>
+    <p>旧浮窗只能看 4 行文本和点同步/推送。新浮窗保留极小顶栏胶囊，展开后内置 <b>变更勾选+一行提交</b>、<b>同步操作</b>、<b>快捷切分支</b> 三个微分页，80% 高频操作无需离开终端。</p>
+  </div>
+  <div class="note-card">
+    <h5><span class="tag">02</span> 变更提交与历史图谱一体化</h5>
+    <p>旧版 GitPanel 与 DiffReview 割裂成两个虚拟 Tab，无法暂存/提交。新版在同一个 Git 工作台内提供「变更与提交」「历史与图谱」双模式，左栏分支/Stash 常驻复用。</p>
+  </div>
+  <div class="note-card">
+    <h5><span class="tag">03</span> 三段式同步拓扑可视化</h5>
+    <p>针对模式 L 本地镜像，用「工作区 → 本地镜像 → 远端 Home」拓扑条直观呈现脏文件、ahead/behind、远端检出异分支与 IPv6 故障转移态，一眼看懂推拉后果。</p>
+  </div>
+  <div class="note-card">
+    <h5><span class="tag">04</span> 统一心智 + 就地命令回显</h5>
+    <p>Local / Remote R / Mirror L 共用同一胶囊与工作台骨架，仅按场景渐进增强拓扑横幅。所有 Git 动作在浮窗底栏或工作台底栏就地回显真实命令与结果，不再静默失败。</p>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════════════════
+// 交互原型状态与模拟数据（支持真实点击暂存、提交、推送、切换场景与主题）
+// ═══════════════════════════════════════════════════════════════════════════
+const filesData = [
+  {
+    path: 'src/main/git-mirror.ts',
+    st: 'M',
+    staged: true,
+    add: 42,
+    del: 9,
+    diff: [
+      { t: 'hunk', text: '@@ -84,7 +84,18 @@ export function defaultMirrorRoot(deps: MirrorDeps = {}): string {' },
+      { t: 'ctx', o: 84, n: 84, text: '  const home = deps.homeDir ?? homedir' },
+      { t: 'ctx', o: 85, n: 85, text: '  const platform = deps.platform ?? (() => process.platform)' },
+      { t: 'del', o: 86, n: '', text: "  return platform() === 'win32'" },
+      { t: 'add', o: '', n: 86, text: '  const hasDrive = deps.hasDrive ?? ((r: string) => existsSync(r))' },
+      { t: 'add', o: '', n: 87, text: "  return platform() === 'win32' && hasDrive('D:\\\\')" },
+      { t: 'ctx', o: 87, n: 88, text: "    ? join('D:\\\\', 'WorkWithAI', 'mirrors')" },
+      { t: 'ctx', o: 88, n: 89, text: "    : join(home(), 'WorkWithAI', 'mirrors')" },
+      { t: 'hunk', text: '@@ -165,6 +182,11 @@ function outcomeFromRejection(err: unknown): GitOutcome {' },
+      { t: 'del', o: 169, n: '', text: "  const output = tailOf(`${String(e.stdout ?? '')}\\n${String(e.stderr ?? '')}`)" },
+      { t: 'add', o: '', n: 186, text: "  const raw = `${String(e.stdout ?? '')}\\n${String(e.stderr ?? e.message ?? '')}`" },
+      { t: 'add', o: '', n: 187, text: '  const output = tailOf(redactMirrorOutput(raw, secrets))' }
+    ]
+  },
+  {
+    path: 'src/main/ipc.ts',
+    st: 'M',
+    staged: true,
+    add: 38,
+    del: 11,
+    diff: [
+      { t: 'hunk', text: '@@ -2137,8 +2142,20 @@ export function registerIpcHandlers(ctx: AppContext) {' },
+      { t: 'add', o: '', n: 2142, text: '  const mirrorCreateInFlight = new Map<string, Promise<ProjectRecord>>()' },
+      { t: 'ctx', o: 2138, n: 2143, text: '  ipcMain.handle(IpcChannels.ProjectsMirrorCreate, async (_e, id) => {' },
+      { t: 'add', o: '', n: 2158, text: '    // 建镜像前存量远端任务显式锁定 routeMode="remote"' },
+      { t: 'add', o: '', n: 2159, text: '    tasks.markProjectTasksRemote(project.id)' },
+      { t: 'ctx', o: 2146, n: 2160, text: '    const updated = projects.setMirrorDir(project.id, dir)' }
+    ]
+  },
+  {
+    path: 'src/renderer/src/components/MirrorCapsule.tsx',
+    st: 'M',
+    staged: false,
+    add: 18,
+    del: 4,
+    diff: [
+      { t: 'hunk', text: '@@ -64,6 +64,11 @@ export function MirrorCapsule({ task }: { task: TaskRecord }) {' },
+      { t: 'add', o: '', n: 64, text: '  useEffect(() => {' },
+      { t: 'add', o: '', n: 65, text: '    setOpen(false)' },
+      { t: 'add', o: '', n: 66, text: '  }, [isModeL, task.id])' },
+      { t: 'del', o: 65, n: '', text: '  if (!open) return' },
+      { t: 'add', o: '', n: 69, text: '  if (!open || !isModeL) return' }
+    ]
+  },
+  {
+    path: 'src/renderer/src/components/GitWorkbench.tsx',
+    st: 'A',
+    staged: false,
+    add: 164,
+    del: 0,
+    diff: [
+      { t: 'hunk', text: '@@ -0,0 +1,8 @@' },
+      { t: 'add', o: '', n: 1, text: "import { useState } from 'react'" },
+      { t: 'add', o: '', n: 2, text: "import { useAppStore } from '../store'" },
+      { t: 'add', o: '', n: 3, text: '' },
+      { t: 'add', o: '', n: 4, text: 'export function GitWorkbench({ projectId }: { projectId: string }) {' },
+      { t: 'add', o: '', n: 5, text: "  const [tab, setTab] = useState<'changes' | 'history'>('changes')" },
+      { t: 'add', o: '', n: 6, text: '  // 一体化变更提交 + 历史图谱工作台' },
+      { t: 'add', o: '', n: 7, text: '}' }
+    ]
+  }
+];
+
+const commitsData = [
+  { hash: 'e627ad5', lane: 0, merge: false, refs: ['HEAD', 'feature/local-agent-dev-mode'], msg: 'chore(release): 2.8.0-alpha.7 版本号——连接多端点故障转移验证包', author: 'Haitao LIU', time: '12 分钟前', files: ['package.json', 'src/renderer/src/app-info.ts'] },
+  { hash: '919f2d2', lane: 0, merge: false, refs: [], msg: 'feat(ssh): 连接档案多端点故障转移——主链路不通依序试备选地址，镜像不重建', author: 'Haitao LIU', time: '48 分钟前', files: ['src/main/ssh/manager.ts', 'src/main/git-mirror.ts', 'src/main/connections-store.ts'] },
+  { hash: 'b7e6b70', lane: 1, merge: true, refs: ['origin/feature/local-agent-dev-mode'], msg: 'fix(settings): cwb-server 状态卡语义纠偏——proxy.status 帧能应答即 server 可达', author: 'Haitao LIU', time: '2 小时前', files: ['src/renderer/src/components/ServerSection.tsx', 'src/renderer/src/components/SettingsDialog.tsx'] },
+  { hash: '1d47a77', lane: 0, merge: false, refs: [], msg: 'fix(usage): 模式 L 任务用量积分通道同样走 connectionIdOfTask', author: 'Haitao LIU', time: '3 小时前', files: ['src/renderer/src/components/TaskUsageBadge.tsx'] },
+  { hash: '9438fc3', lane: 0, merge: false, refs: [], msg: 'fix(mirror)+feat(git): 模式 L 用量胶囊改读本机 agent + 分支信息浮窗与工作台组合', author: 'Haitao LIU', time: '今天 18:10', files: ['src/renderer/src/components/MirrorCapsule.tsx', 'src/renderer/src/components/GitPanel.tsx'] },
+  { hash: '4a10d5d', lane: 0, merge: false, refs: ['v2.8.0-alpha.1'], msg: 'feat(mirror): 模式 L 本地镜像桥 L1——远程项目本地 git 镜像，任务全链路本地化', author: 'Haitao LIU', time: '今天 14:22', files: ['src/main/git-mirror.ts', 'src/main/ipc.ts', 'src/shared/types.ts'] },
+  { hash: '30611b3', lane: 1, merge: false, refs: ['feature/forward-rules-panel'], msg: 'chore(release): 2.7.0-beta.1 版本号——端口转发面板 Windows 验证包', author: 'Haitao LIU', time: '昨天 21:05', files: ['package.json'] }
+];
+
+const branchesData = [
+  { name: 'feature/local-agent-dev-mode', current: true, ahead: 2, behind: 0 },
+  { name: 'feature/forward-rules-panel', current: false, ahead: 0, behind: 0 },
+  { name: 'main', current: false, ahead: 0, behind: 15 }
+];
+
+const scenarios = {
+  'mirror-ok': {
+    shellBadge: 'MODE L · 本地镜像',
+    capMode: { text: '镜像 L', cls: 'mirror' },
+    popPill: { text: '模式 L 本地镜像', cls: 'mirror' },
+    path: 'D:\\WorkWithAI\\mirrors\\ssh-workbench',
+    ahead: 2, behind: 0,
+    midKey: '本地镜像', endKey: '远端 Home',
+    endVal: 'origin/feature...', endSub: '检出一致 · 可直推',
+    remoteCheckedOut: 'feature/local-agent-dev-mode',
+    warnDiff: false, failover: false, showBanner: true
+  },
+  'mirror-warn': {
+    shellBadge: 'MODE L · 故障转移 IPv6',
+    capMode: { text: '镜像 L', cls: 'mirror' },
+    popPill: { text: '模式 L · 故障转移', cls: 'mirror' },
+    path: 'D:\\WorkWithAI\\mirrors\\ssh-workbench',
+    ahead: 2, behind: 1,
+    midKey: '本地镜像', endKey: '远端 Home (IPv6)',
+    endVal: 'origin/feature...', endSub: '远端检出 main ⚠',
+    remoteCheckedOut: 'main',
+    warnDiff: true, failover: true, showBanner: true
+  },
+  'local': {
+    shellBadge: 'LOCAL · 本机仓库',
+    capMode: { text: '本机', cls: 'local' },
+    popPill: { text: '本机 Git 仓库', cls: 'accent' },
+    path: 'D:\\WorkWithAI\\ssh workbench',
+    ahead: 2, behind: 0,
+    midKey: '本地分支', endKey: '远端 origin',
+    endVal: 'origin/feature...', endSub: 'GitHub · 正常',
+    remoteCheckedOut: '',
+    warnDiff: false, failover: false, showBanner: false
+  },
+  'remote': {
+    shellBadge: 'MODE R · 远端 SSH',
+    capMode: { text: '远端 R', cls: 'remote' },
+    popPill: { text: '远端主机就地运行', cls: 'ok' },
+    path: 'home:/srv/work/ssh-workbench',
+    ahead: 1, behind: 0,
+    midKey: '远端工作区', endKey: '上游 origin',
+    endVal: 'origin/feature...', endSub: '经 SSH exec 直连',
+    remoteCheckedOut: '',
+    warnDiff: false, failover: false, showBanner: false
+  }
+};
+
+let currentScenario = 'mirror-ok';
+let selectedFileIdx = 0;
+let selectedCommitIdx = 1;
+
+function $(id) { return document.getElementById(id); }
+
+function renderScenario() {
+  const sc = scenarios[currentScenario];
+  $('shellRouteBadge').textContent = sc.shellBadge;
+  $('stripPath').textContent = sc.path;
+  $('wbRepoPath').textContent = sc.path;
+
+  const capMode = $('capModeTag');
+  capMode.textContent = sc.capMode.text;
+  capMode.className = 'mode-tag ' + sc.capMode.cls;
+
+  const popPill = $('popModePill');
+  popPill.textContent = sc.popPill.text;
+  popPill.className = 'pill ' + sc.popPill.cls;
+
+  const wbPill = $('wbModePill');
+  wbPill.textContent = sc.capMode.text;
+  wbPill.className = 'pill ' + sc.popPill.cls;
+
+  $('capAhead').textContent = sc.ahead > 0 ? `↑${sc.ahead}` : '';
+  $('capAhead').style.display = sc.ahead > 0 ? 'inline' : 'none';
+  $('capBehind').textContent = sc.behind > 0 ? `↓${sc.behind}` : '';
+  $('capBehind').style.display = sc.behind > 0 ? 'inline' : 'none';
+
+  $('wbAheadMini').textContent = sc.ahead > 0 ? `↑${sc.ahead}` : '';
+  $('wbBehindMini').textContent = sc.behind > 0 ? `↓${sc.behind}` : '';
+
+  $('topoMidKey').textContent = sc.midKey;
+  $('topoMidSub').textContent =
+    sc.ahead && sc.behind ? `↑${sc.ahead} ↓${sc.behind} 已分叉` :
+    sc.ahead ? `↑${sc.ahead} 待推` : '已对齐';
+  $('topoEndKey').textContent = sc.endKey;
+  $('topoEndVal').textContent = sc.endVal;
+  $('topoEndSub').textContent = sc.endSub;
+
+  $('popAlertWarn').style.display = sc.warnDiff ? 'flex' : 'none';
+  $('popAlertFailover').style.display = sc.failover ? 'flex' : 'none';
+
+  $('wbTopoBanner').classList.toggle('hidden', !sc.showBanner);
+  $('wbRemoteBranch').textContent = sc.remoteCheckedOut || 'feature/local-agent-dev-mode';
+  $('wbWarnChip').style.display = sc.warnDiff ? 'inline-flex' : 'none';
+  $('wbFailoverChip').style.display = sc.failover ? 'inline-flex' : 'none';
+}
+
+function renderFiles() {
+  const staged = filesData.filter(f => f.staged);
+  const unstaged = filesData.filter(f => !f.staged);
+  const total = filesData.length;
+
+  $('capDirty').textContent = total > 0 ? `●${total}` : '✓';
+  $('tabDirtyCount').textContent = total;
+  $('wbChgBadge').textContent = total;
+  $('popFilesCnt').textContent = total;
+  $('popSelCnt').textContent = staged.length;
+  $('stagedSummary').textContent = `已暂存 ${staged.length} / ${total}`;
+  $('topoWorkVal').textContent = total > 0 ? `${total} 文件改动` : '工作区干净';
+  $('topoWorkVal').style.color = total > 0 ? 'var(--warn)' : 'var(--ok)';
+  $('topoWorkSub').textContent = `${staged.length} 已暂存 · ${unstaged.length} 未暂存`;
+
+  // 浮窗文件列表
+  $('popFileList').innerHTML = filesData.map((f, idx) => `
+    <div class="pop-file-row" data-idx="${idx}">
+      <input type="checkbox" ${f.staged ? 'checked' : ''} data-toggle="${idx}">
+      <span class="st-badge ${f.st}">${f.st}</span>
+      <span class="pop-file-path mono" title="${f.path}">${f.path}</span>
+      <span class="pop-file-stat mono"><span class="add">+${f.add}</span> <span class="del">-${f.del}</span></span>
+    </div>
+  `).join('');
+
+  // 工作台分组列表
+  const makeGroup = (title, items, isStaged) => `
+    <div>
+      <div class="chg-group-head">
+        <span>${title}</span>
+        <span class="pill" style="padding:1px 6px;font-size:10px">${items.length}</span>
+        <div class="spacer"></div>
+        ${items.length ? `<button class="btn xs ghost" data-bulk="${isStaged ? 'unstage' : 'stage'}">${isStaged ? '全部取消暂存' : '全部暂存'}</button>` : ''}
+      </div>
+      ${items.map(f => {
+        const idx = filesData.indexOf(f);
+        const parts = f.path.split('/');
+        const name = parts.pop();
+        const dir = parts.join('/');
+        return `
+          <div class="chg-file ${idx === selectedFileIdx ? 'sel' : ''}" data-pick="${idx}">
+            <span class="st-badge ${f.st}">${f.st}</span>
+            <span class="fname mono">${name}</span>
+            <span class="fdir mono">${dir}</span>
+            <span class="fops">
+              <button class="btn xs" data-toggle="${idx}" title="${f.staged ? '取消暂存' : '暂存'}">${f.staged ? '−' : '＋'}</button>
+            </span>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+  $('wbChangesList').innerHTML =
+    makeGroup('已暂存的变更 (Staged)', staged, true) +
+    makeGroup('未暂存的变更 (Changes)', unstaged, false);
+
+  renderDiff();
+}
+
+function renderDiff() {
+  const f = filesData[selectedFileIdx] || filesData[0];
+  if (!f) {
+    $('diffFilePath').textContent = '工作区无未提交改动';
+    $('diffCodeView').innerHTML = '<div style="padding:28px;color:var(--text-3)">✓ 所有修改已提交</div>';
+    return;
+  }
+  $('diffBadge').textContent = f.st;
+  $('diffBadge').className = 'st-badge ' + f.st;
+  $('diffFilePath').textContent = f.path;
+  $('diffFileStat').innerHTML = `<span style="color:var(--ok)">+${f.add}</span> <span style="color:var(--danger)">-${f.del}</span>`;
+  $('diffStageToggle').textContent = f.staged ? '取消暂存' : '加入暂存';
+
+  $('diffCodeView').innerHTML = f.diff.map(line => {
+    if (line.t === 'hunk') {
+      return `<div class="diff-line hunk"><span class="ln"></span><span class="ln"></span><span class="sg">@@</span><span>${esc(line.text)}</span></div>`;
+    }
+    const sg = line.t === 'add' ? '+' : line.t === 'del' ? '−' : ' ';
+    return `<div class="diff-line ${line.t}"><span class="ln">${line.o}</span><span class="ln">${line.n}</span><span class="sg">${sg}</span><span>${esc(line.text)}</span></div>`;
+  }).join('');
+}
+
+function renderBranches() {
+  $('popBranchList').innerHTML = branchesData.map(b => `
+    <div class="pop-branch-item ${b.current ? 'cur' : ''}" data-switch="${b.name}">
+      <span style="color:${b.current ? 'var(--ok)' : 'var(--text-4)'}">${b.current ? '●' : '○'}</span>
+      <span class="mono" style="flex:1">${b.name}</span>
+      ${b.ahead ? `<span class="pill ok" style="font-size:10px">↑${b.ahead}</span>` : ''}
+      ${b.behind ? `<span class="pill warn" style="font-size:10px">↓${b.behind}</span>` : ''}
+      ${b.current ? '<span class="pill accent" style="font-size:10px">当前</span>' : '<span style="font-size:11px;color:var(--text-3)">切换 →</span>'}
+    </div>
+  `).join('');
+}
+
+function renderHistory(filter = '') {
+  const kw = filter.trim().toLowerCase();
+  const list = commitsData.filter(c => !kw || c.msg.toLowerCase().includes(kw) || c.hash.includes(kw));
+  $('historyList').innerHTML = list.map((c) => {
+    const idx = commitsData.indexOf(c);
+    const x = c.lane === 0 ? 16 : 32;
+    const color = c.lane === 0 ? '#4c8fd6' : '#a78bfa';
+    const svg = `
+      <svg class="graph-svg" viewBox="0 0 48 36">
+        <line x1="16" y1="0" x2="16" y2="36" stroke="#363a47" stroke-width="1.5"/>
+        ${c.lane === 1 || c.merge ? '<line x1="32" y1="0" x2="32" y2="36" stroke="#6d4aff" stroke-width="1.5" stroke-opacity="0.55"/>' : ''}
+        ${c.merge ? '<path d="M 32 18 C 32 10, 16 26, 16 18" fill="none" stroke="#a78bfa" stroke-width="1.6"/>' : ''}
+        <circle cx="${x}" cy="18" r="4.2" fill="${idx === selectedCommitIdx ? color : '#14151a'}" stroke="${color}" stroke-width="2"/>
+      </svg>
+    `;
+    const refs = c.refs.map(r =>
+      `<span class="pill ${r === 'HEAD' ? 'warn' : r.startsWith('origin/') ? 'mirror' : 'accent'}" style="padding:1px 5px;font-size:10px">${r}</span>`
+    ).join('');
+    return `
+      <div class="commit-item ${idx === selectedCommitIdx ? 'sel' : ''}" data-cidx="${idx}">
+        ${svg}
+        <span class="c-hash mono">${c.hash}</span>
+        <span class="c-refs">${refs}</span>
+        <span class="c-msg">${esc(c.msg)}</span>
+        <span class="c-author">${c.author}</span>
+        <span class="c-time">${c.time}</span>
+      </div>
+    `;
+  }).join('');
+
+  const cur = commitsData[selectedCommitIdx] || commitsData[0];
+  $('detMsg').textContent = cur.msg;
+  $('detHash').textContent = cur.hash;
+  $('detAuthor').textContent = cur.author;
+  $('detTime').textContent = cur.time;
+  $('detFileList').innerHTML = cur.files.map(p => `
+    <div class="chg-file" style="cursor:default">
+      <span class="st-badge M">M</span>
+      <span class="mono" style="font-size:11.5px;color:var(--text-1)">${p}</span>
+    </div>
+  `).join('');
+}
+
+function echoCmd(cmd, okMsg, isErr = false) {
+  const el = $('popCmdEcho');
+  el.textContent = `$ ${cmd}\n${okMsg}`;
+  el.className = 'cmd-echo show' + (isErr ? ' err' : '');
+  $('wbStatusText').textContent = `${isErr ? '失败' : '完成'} · ${cmd} → ${okMsg}`;
+  $('wbStatusDot').style.background = isErr ? 'var(--danger)' : 'var(--ok)';
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// ── 视角切换 ──
+function setActiveView(view) {
+  document.querySelectorAll('#viewSwitch .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  const isPop = view === 'popover';
+  $('view-popover').classList.toggle('active', isPop);
+  $('view-workbench').classList.toggle('active', !isPop);
+  $('tabTerm').classList.toggle('active', isPop);
+  $('tabGit').classList.toggle('active', !isPop);
+  if (!isPop) setWorkbenchSub(view);
+}
+
+function setWorkbenchSub(sub) {
+  document.querySelectorAll('#wbModeTabs .wb-mode-tab').forEach(b => b.classList.toggle('active', b.dataset.sub === sub));
+  $('sub-changes').classList.toggle('active', sub === 'changes');
+  $('sub-history').classList.toggle('active', sub === 'history');
+}
+
+// 事件绑定
+$('viewSwitch').addEventListener('click', e => {
+  const btn = e.target.closest('.seg-btn');
+  if (btn) setActiveView(btn.dataset.view);
+});
+$('tabTerm').addEventListener('click', () => setActiveView('popover'));
+$('tabGit').addEventListener('click', () => setActiveView('changes'));
+$('openWorkbenchBtn').addEventListener('click', () => setActiveView('changes'));
+
+$('wbModeTabs').addEventListener('click', e => {
+  const btn = e.target.closest('.wb-mode-tab');
+  if (!btn) return;
+  setWorkbenchSub(btn.dataset.sub);
+  document.querySelectorAll('#viewSwitch .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.view === btn.dataset.sub));
+});
+
+$('scenarioSwitch').addEventListener('click', e => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  currentScenario = btn.dataset.sc;
+  document.querySelectorAll('#scenarioSwitch .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+  renderScenario();
+});
+
+$('themeBtn').addEventListener('click', () => {
+  const root = document.documentElement;
+  const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  root.setAttribute('data-theme', next);
+  $('themeBtn').textContent = next === 'dark' ? '☀ 切换浅色' : '☾ 切换暗色';
+});
+
+$('capsuleBtn').addEventListener('click', () => {
+  const pop = $('gitPopover');
+  const open = pop.classList.toggle('hidden');
+  $('capsuleBtn').classList.toggle('open', !open);
+});
+$('popCloseBtn').addEventListener('click', () => {
+  $('gitPopover').classList.add('hidden');
+  $('capsuleBtn').classList.remove('open');
+});
+
+$('popTabs').addEventListener('click', e => {
+  const tab = e.target.closest('.pop-tab');
+  if (!tab) return;
+  document.querySelectorAll('.pop-tab').forEach(t => t.classList.toggle('active', t === tab));
+  document.querySelectorAll('.pop-pane').forEach(p => p.classList.toggle('active', p.id === tab.dataset.pane));
+});
+
+document.addEventListener('click', e => {
+  const tog = e.target.closest('[data-toggle]');
+  if (tog) {
+    const idx = Number(tog.dataset.toggle);
+    filesData[idx].staged = !filesData[idx].staged;
+    renderFiles();
+    return;
+  }
+  const bulk = e.target.closest('[data-bulk]');
+  if (bulk) {
+    const val = bulk.dataset.bulk === 'stage';
+    filesData.forEach(f => f.staged = val);
+    renderFiles();
+    return;
+  }
+  const pick = e.target.closest('[data-pick]');
+  if (pick) {
+    selectedFileIdx = Number(pick.dataset.pick);
+    renderFiles();
+    return;
+  }
+  const citem = e.target.closest('[data-cidx]');
+  if (citem) {
+    selectedCommitIdx = Number(citem.dataset.cidx);
+    renderHistory($('logSearch').value);
+    return;
+  }
+  const sw = e.target.closest('[data-switch]');
+  if (sw) {
+    const name = sw.dataset.switch;
+    branchesData.forEach(b => b.current = b.name === name);
+    $('capBranch').textContent = name;
+    renderBranches();
+    echoCmd(`git switch ${name}`, `Switched to branch '${name}'`);
+    return;
+  }
+  const scard = e.target.closest('.sync-card');
+  if (scard) {
+    const cmd = scard.dataset.cmd;
+    echoCmd(cmd, 'exit 0 · 同步完成，状态已自动刷新');
+  }
+});
+
+$('diffStageToggle').addEventListener('click', () => {
+  if (!filesData[selectedFileIdx]) return;
+  filesData[selectedFileIdx].staged = !filesData[selectedFileIdx].staged;
+  renderFiles();
+});
+
+$('popCommitBtn').addEventListener('click', () => {
+  const msg = $('popCommitInput').value.trim() || 'chore: quick commit';
+  echoCmd(`git commit -m "${msg}"`, '[feature/local-agent-dev-mode 8a4c21e] 2 files changed, 80 insertions(+)');
+});
+$('popCommitPushBtn').addEventListener('click', () => {
+  const msg = $('popCommitInput').value.trim() || 'chore: quick commit';
+  echoCmd(`git commit -m "${msg}" && git push origin HEAD`, 'To lht@home:/srv/ssh-workbench — feature/local-agent-dev-mode -> feature/local-agent-dev-mode');
+});
+$('popRefreshBtn').addEventListener('click', () => echoCmd('git fetch origin && git status --porcelain', '已刷新本地与远端状态（142ms）'));
+$('wbFetchBtn').addEventListener('click', () => echoCmd('git fetch origin --prune', '远端引用已是最新'));
+$('wbPullBtn').addEventListener('click', () => echoCmd('git pull --rebase', 'Successfully rebased and updated refs/heads/feature/local-agent-dev-mode'));
+$('wbPushBtn').addEventListener('click', () => echoCmd('git push origin HEAD', 'Everything up-to-date / 推送成功'));
+$('wbCommitBtn').addEventListener('click', () => echoCmd('git commit', '提交成功（本地领先 ↑3）'));
+$('wbCommitPushBtn').addEventListener('click', () => echoCmd('git commit && git push origin HEAD', '提交并推送成功，已与 origin 对齐'));
+$('logSearch').addEventListener('input', e => renderHistory(e.target.value));
+
+// 初始化渲染
+renderScenario();
+renderFiles();
+renderBranches();
+renderHistory();
+</script>
+</body>
+</html>

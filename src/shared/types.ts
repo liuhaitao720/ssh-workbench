@@ -347,6 +347,10 @@ export interface DiffFileEntry {
   add?: number
   /** −行数 */
   del?: number
+  /** v2.8 Git 工作台 v2：是否包含已暂存变更（git status --porcelain X 列） */
+  staged?: boolean
+  /** v2.8 Git 工作台 v2：是否包含未暂存变更（git status --porcelain Y 列或 ??） */
+  unstaged?: boolean
 }
 
 /** 单行 diff：type 决定着色；旧/新行号按行型各有一侧 */
@@ -1293,6 +1297,13 @@ export type GitActionPayload =
   | { op: 'remoteAdd'; name: string; url: string }
   | { op: 'remoteSetUrl'; name: string; url: string }
   | { op: 'remoteRemove'; name: string }
+  // v2.8 Git 工作台 v2：变更暂存、取消暂存、放弃修改、提交、fetch、revert
+  | { op: 'stage'; paths?: string[] }
+  | { op: 'unstage'; paths?: string[] }
+  | { op: 'discard'; path: string; untracked?: boolean }
+  | { op: 'commit'; message: string; amend?: boolean }
+  | { op: 'fetch'; prune?: boolean }
+  | { op: 'revert'; hash: string }
 
 export interface StopTaskOptions {
   /**

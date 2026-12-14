@@ -167,6 +167,29 @@ describe('镜像状态胶囊（模式 L 任务终端右上角）', () => {
     expect(screen.getByTestId('mirror-capsule-pop').textContent).toContain('git not found')
   })
 
+  it('v2 指挥浮窗：切到「变更与提交」分页勾选文件并快捷提交，底部回显命令', async () => {
+    const api = mountStrip()
+    vi.mocked(api.listDiff).mockResolvedValue({
+      base: 'HEAD',
+      files: [{ path: 'src/a.ts', status: 'M', staged: true, add: 4, del: 1 }]
+    })
+    vi.mocked(api.gitAction).mockResolvedValue({ ok: true })
+    await screen.findByTestId('mirror-capsule')
+    fireEvent.click(screen.getByTestId('mirror-capsule'))
+    fireEvent.click(screen.getByTestId('mirror-tab-changes'))
+    await waitFor(() => expect(api.listDiff).toHaveBeenCalledWith('pc', 'D:\\WorkWithAI\\mirrors\\cap'))
+    fireEvent.change(screen.getByTestId('mirror-qc-input'), { target: { value: 'fix: quick commit' } })
+    fireEvent.click(screen.getByTestId('mirror-qc-commit'))
+    await waitFor(() =>
+      expect(api.gitAction).toHaveBeenCalledWith(
+        'pc',
+        { op: 'commit', message: 'fix: quick commit' },
+        'D:\\WorkWithAI\\mirrors\\cap'
+      )
+    )
+    expect(screen.getByTestId('mirror-cmd-echo').textContent).toContain('OK')
+  })
+
   it('连接未开启本地镜像开发模式（默认关闭）时，即使项目带 mirrorDir 也不渲染胶囊', async () => {
     useAppStore.setState({
       connections: [makeConnection({ id: 'conn-1' })]

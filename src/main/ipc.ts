@@ -40,15 +40,19 @@ import type {
 import { diffDetailOf, getDiffFile, getDiffList, localGitRunner, remoteGitRunner, type GitRunner } from './git-diff'
 import {
   cherryPickArgs,
+  commitArgs,
   createBranchArgs,
   deleteBranchArgs,
+  discardArgs,
   discoverLocalGitRepos,
   discoverRemoteGitReposCommand,
+  fetchArgs,
   gitCommitDetail,
   gitCurrentBranch,
   gitLog,
   gitRepoStatus,
   commitFileDiffArgs,
+  isSafeGitPath,
   isSafeHash,
   isSafeRef,
   isSafeRemoteName,
@@ -61,11 +65,14 @@ import {
   remoteAddArgs,
   remoteRemoveArgs,
   remoteSetUrlArgs,
+  revertArgs,
+  stageArgs,
   stashDropArgs,
   stashPopArgs,
   stashPushArgs,
   switchArgs,
-  switchTrackArgs
+  switchTrackArgs,
+  unstageArgs
 } from './git-manager'
 import type { GitActionPayload } from '../shared/types'
 import type { SshShellSession } from './ssh/connection-manager'
@@ -2561,6 +2568,49 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         break
       case 'remoteRemove':
         if (isSafeRemoteName(a.name)) args = remoteRemoveArgs(a.name)
+        break
+      case 'stage':
+        if (a.paths === undefined) {
+          args = stageArgs()
+        } else if (
+          Array.isArray(a.paths) &&
+          a.paths.length > 0 &&
+          a.paths.length <= 500 &&
+          a.paths.every(isSafeGitPath)
+        ) {
+          args = stageArgs(a.paths.map((p) => p.trim()))
+        }
+        break
+      case 'unstage':
+        if (a.paths === undefined) {
+          args = unstageArgs()
+        } else if (
+          Array.isArray(a.paths) &&
+          a.paths.length > 0 &&
+          a.paths.length <= 500 &&
+          a.paths.every(isSafeGitPath)
+        ) {
+          args = unstageArgs(a.paths.map((p) => p.trim()))
+        }
+        break
+      case 'discard':
+        if (isSafeGitPath(a.path)) args = discardArgs(a.path.trim(), a.untracked === true)
+        break
+      case 'commit':
+        if (
+          typeof a.message === 'string' &&
+          a.message.trim() !== '' &&
+          a.message.length <= 16_384 &&
+          !a.message.includes('\0')
+        ) {
+          args = commitArgs(a.message, a.amend === true)
+        }
+        break
+      case 'fetch':
+        args = fetchArgs(a.prune === true)
+        break
+      case 'revert':
+        if (isSafeHash(a.hash)) args = revertArgs(a.hash)
         break
     }
     if (args === null) return { ok: false, error: `git: invalid action args (${(a as { op: string }).op})` }

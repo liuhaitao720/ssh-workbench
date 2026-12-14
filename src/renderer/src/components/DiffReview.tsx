@@ -27,6 +27,10 @@ export function DiffReview() {
   const openTaskAutoResume = useAppStore((s) => s.openTaskAutoResume)
   const [hunkIndex, setHunkIndex] = useState(0)
   const [focusPane, setFocusPane] = useState<'list' | 'diff'>('list')
+  const [commitMsg, setCommitMsg] = useState('')
+  const [amend, setAmend] = useState(false)
+  const [actBusy, setActBusy] = useState(false)
+  const [actNotice, setActNotice] = useState<{ text: string; isErr: boolean } | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const diffRef = useRef<HTMLDivElement>(null)
   const hunkRefs = useRef<Array<HTMLDivElement | null>>([])
@@ -162,6 +166,103 @@ export function DiffReview() {
   if (reviewState === null) return null
   const isWorktree = reviewState.cwd !== project?.dir
   const title = `${project?.name ?? ''}${isWorktree ? ' · worktree' : ''}`
+  const repoArg = project !== undefined && reviewState.cwd !== project.dir ? reviewState.cwd : undefined
+  const stagedFiles = files.filter((f) => f.staged === true)
+  // MM（同时含已暂存与未暂存）文件同时出现在两组，避免未暂存修改被吞掉无法再暂存
+  const unstagedFiles = files.filter((f) => f.unstaged === true || f.staged !== true)
+
+  const runDiffGit = async (
+    action: Parameters<typeof window.cwb.gitAction>[1],
+    okText?: string
+  ): Promise<boolean> => {
+    setActBusy(true)
+    setActNotice(null)
+    try {
+      const r =
+        repoArg !== undefined
+          ? await window.cwb.gitAction(reviewState.projectId, action, repoArg)
+          : await window.cwb.gitAction(reviewState.projectId, action)
+      if (!r.ok) {
+        setActNotice({ text: r.error ?? 'git action failed', isErr: true })
+        return false
+      }
+      if (okText !== undefined) setActNotice({ text: okText, isErr: false })
+      await refreshReview()
+      window.dispatchEvent(new CustomEvent('cwb-git-refresh'))
+      return true
+    } catch (err) {
+      setActNotice({ text: err instanceof Error ? err.message : String(err), isErr: true })
+      return false
+    } finally {
+      setActBusy(false)
+    }
+  }
+
+  const handleCommit = async (andPush: boolean): Promise<void> => {
+    const msg = commitMsg.trim()
+    if (msg === '') {
+      setActNotice({ text: t('git.v2.commitEmpty'), isErr: true })
+      return
+    }
+    if (!amend && stagedFiles.length === 0) {
+      setActNotice({ text: t('git.v2.needStaged'), isErr: true })
+      return
+    }
+    const ok = await runDiffGit({ op: 'commit', message: msg, amend }, t('git.actionOk'))
+    if (!ok) return
+    setCommitMsg('')
+    setAmend(false)
+    if (andPush) {
+      await runDiffGit({ op: 'push' }, t('git.actionOk'))
+    }
+  }
+
+  const renderFileRow = (f: (typeof files)[number], i: number, section: 'staged' | 'unstaged') => (
+    <div
+      key={`${section}:${f.path}`}
+      className={`diff-file-wrap${f.path === reviewState.selectedPath ? ' selected' : ''}`}
+    >
+      <button
+        type="button"
+        role="option"
+        aria-selected={f.path === reviewState.selectedPath}
+        className={`diff-file-row${f.path === reviewState.selectedPath ? ' selected' : ''}`}
+        data-diff-file={i}
+        data-status={f.status}
+        title={f.oldPath !== undefined ? `${f.oldPath} → ${f.path}` : f.path}
+        onClick={() => void selectReviewFile(f.path)}
+      >
+        <span className="diff-status-chip" data-status={f.status} aria-hidden="true">
+          {f.status === 'U' ? '?' : f.status}
+        </span>
+        <span className="diff-file-path">
+          {basePath(f.path)}
+          <span className="diff-file-dir">{dirPath(f.path)}</span>
+        </span>
+        {(f.add !== undefined || f.del !== undefined) && (
+          <span className="diff-file-counts">
+            <span className="diff-add">{f.add !== undefined ? `+${f.add}` : ''}</span>{' '}
+            <span className="diff-del">{f.del !== undefined ? `−${f.del}` : ''}</span>
+          </span>
+        )}
+      </button>
+      <button
+        type="button"
+        className="diff-stage-btn"
+        disabled={actBusy}
+        title={section === 'staged' ? t('git.v2.unstageOne') : t('git.v2.stageOne')}
+        aria-label={section === 'staged' ? t('git.v2.unstageOne') : t('git.v2.stageOne')}
+        onClick={(e) => {
+          e.stopPropagation()
+          void runDiffGit(
+            section === 'staged' ? { op: 'unstage', paths: [f.path] } : { op: 'stage', paths: [f.path] }
+          )
+        }}
+      >
+        {section === 'staged' ? '−' : '+'}
+      </button>
+    </div>
+  )
 
   return (
     <div className="diff-review" data-testid="diff-review" role="region" aria-label={t('review.title')}>
@@ -202,57 +303,123 @@ export function DiffReview() {
       </div>
 
       <div className="diff-body">
-        {/* 文件列表栏 */}
-        <div
-          ref={listRef}
-          className={`diff-files${focusPane === 'list' ? ' focused' : ''}`}
-          role="listbox"
-          aria-label={t('review.filesAria')}
-          tabIndex={0}
-          onFocus={() => setFocusPane('list')}
-          onKeyDown={onListKeyDown}
-        >
-          {reviewState.loading && files.length === 0 && (
-            <div className="diff-empty">{t('common.detecting')}</div>
-          )}
-          {!reviewState.loading && reviewState.error !== '' && (
-            <div className="diff-error">
-              <p>{reviewState.error}</p>
-              <button type="button" className="btn small" onClick={() => void refreshReview()}>
-                {t('review.refresh')}
+        {/* 左栏：Staged / Unstaged 文件列表 + 底部常驻提交构造器 */}
+        <div className="diff-left-col">
+          <div
+            ref={listRef}
+            className={`diff-files${focusPane === 'list' ? ' focused' : ''}`}
+            role="listbox"
+            aria-label={t('review.filesAria')}
+            tabIndex={0}
+            onFocus={() => setFocusPane('list')}
+            onKeyDown={onListKeyDown}
+          >
+            {reviewState.loading && files.length === 0 && (
+              <div className="diff-empty">{t('common.detecting')}</div>
+            )}
+            {!reviewState.loading && reviewState.error !== '' && (
+              <div className="diff-error">
+                <p>{reviewState.error}</p>
+                <button type="button" className="btn small" onClick={() => void refreshReview()}>
+                  {t('review.refresh')}
+                </button>
+              </div>
+            )}
+            {!reviewState.loading && reviewState.error === '' && files.length === 0 && (
+              <div className="diff-empty">{t('review.clean')}</div>
+            )}
+            {stagedFiles.length > 0 && (
+              <div className="diff-group">
+                <div className="diff-group-head">
+                  <span>{t('git.v2.stagedGroup')}</span>
+                  <span className="diff-group-cnt">{stagedFiles.length}</span>
+                  <span style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    className="btn-link"
+                    disabled={actBusy}
+                    data-testid="diff-unstage-all"
+                    onClick={() => void runDiffGit({ op: 'unstage' })}
+                  >
+                    {t('git.v2.unstageAll')}
+                  </button>
+                </div>
+                {stagedFiles.map((f) => renderFileRow(f, files.indexOf(f), 'staged'))}
+              </div>
+            )}
+            {unstagedFiles.length > 0 && (
+              <div className="diff-group">
+                <div className="diff-group-head">
+                  <span>{t('git.v2.unstagedGroup')}</span>
+                  <span className="diff-group-cnt">{unstagedFiles.length}</span>
+                  <span style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    className="btn-link"
+                    disabled={actBusy}
+                    data-testid="diff-stage-all"
+                    onClick={() => void runDiffGit({ op: 'stage' })}
+                  >
+                    {t('git.v2.stageAll')}
+                  </button>
+                </div>
+                {unstagedFiles.map((f) => renderFileRow(f, files.indexOf(f), 'unstaged'))}
+              </div>
+            )}
+          </div>
+
+          {/* 底部常驻提交构造器（Git 工作台 v2 一体化变更提交） */}
+          <div className="git-commit-composer" data-testid="git-commit-composer">
+            {actNotice !== null && (
+              <div className={`git-composer-notice${actNotice.isErr ? ' err' : ''}`} role="status">
+                {actNotice.text}
+              </div>
+            )}
+            <textarea
+              className="git-commit-input"
+              data-testid="git-commit-input"
+              placeholder={t('git.v2.commitPlaceholder')}
+              value={commitMsg}
+              onChange={(e) => setCommitMsg(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault()
+                  void handleCommit(false)
+                }
+              }}
+            />
+            <div className="git-commit-opts">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={amend}
+                  onChange={(e) => setAmend(e.target.checked)}
+                />
+                {t('git.v2.amend')}
+              </label>
+              <span className="mono">{t('git.v2.stagedCount', { staged: stagedFiles.length, total: files.length })}</span>
+            </div>
+            <div className="git-commit-btns">
+              <button
+                type="button"
+                className="btn small primary"
+                data-testid="git-commit-btn"
+                disabled={actBusy}
+                onClick={() => void handleCommit(false)}
+              >
+                ✓ {t('git.v2.commit')}
+              </button>
+              <button
+                type="button"
+                className="btn small"
+                data-testid="git-commit-push-btn"
+                disabled={actBusy}
+                onClick={() => void handleCommit(true)}
+              >
+                ⇪ {t('git.v2.commitPush')}
               </button>
             </div>
-          )}
-          {!reviewState.loading && reviewState.error === '' && files.length === 0 && (
-            <div className="diff-empty">{t('review.clean')}</div>
-          )}
-          {files.map((f, i) => (
-            <button
-              key={f.path}
-              type="button"
-              role="option"
-              aria-selected={f.path === reviewState.selectedPath}
-              className={`diff-file-row${f.path === reviewState.selectedPath ? ' selected' : ''}`}
-              data-diff-file={i}
-              data-status={f.status}
-              title={f.oldPath !== undefined ? `${f.oldPath} → ${f.path}` : f.path}
-              onClick={() => void selectReviewFile(f.path)}
-            >
-              <span className="diff-status-chip" data-status={f.status} aria-hidden="true">
-                {f.status === 'U' ? '?' : f.status}
-              </span>
-              <span className="diff-file-path">
-                {basePath(f.path)}
-                <span className="diff-file-dir">{dirPath(f.path)}</span>
-              </span>
-              {(f.add !== undefined || f.del !== undefined) && (
-                <span className="diff-file-counts">
-                  <span className="diff-add">{f.add !== undefined ? `+${f.add}` : ''}</span>{' '}
-                  <span className="diff-del">{f.del !== undefined ? `−${f.del}` : ''}</span>
-                </span>
-              )}
-            </button>
-          ))}
+          </div>
         </div>
 
         {/* diff 视图栏 */}
@@ -271,6 +438,28 @@ export function DiffReview() {
             <div className="diff-empty">
               <p className="mono">{selected.path}</p>
               <p>{t('review.untracked')}</p>
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={actBusy}
+                  onClick={() => void runDiffGit({ op: 'stage', paths: [selected.path] })}
+                >
+                  {t('git.v2.stageOne')}
+                </button>
+                <button
+                  type="button"
+                  className="btn small danger"
+                  disabled={actBusy}
+                  onClick={() => {
+                    if (window.confirm(t('git.v2.discardConfirm', { path: selected.path }))) {
+                      void runDiffGit({ op: 'discard', path: selected.path, untracked: true })
+                    }
+                  }}
+                >
+                  {t('git.v2.discard')}
+                </button>
+              </div>
             </div>
           ) : reviewState.detailLoading ? (
             <div className="diff-empty">{t('common.detecting')}</div>
@@ -282,12 +471,39 @@ export function DiffReview() {
           ) : (
             <>
               <div className="diff-file-header mono" title={selected.path}>
-                {selected.path}
+                <span>{selected.path}</span>
                 <span className="diff-file-counts">
                   <span className="diff-add">+{selected.add ?? 0}</span>{' '}
                   <span className="diff-del">−{selected.del ?? 0}</span>
                 </span>
                 {detail.truncated && <span className="diff-truncated">{t('review.truncated')}</span>}
+                <span style={{ flex: 1 }} />
+                <button
+                  type="button"
+                  className="btn btn-mini"
+                  disabled={actBusy}
+                  onClick={() =>
+                    void runDiffGit(
+                      selected.staged === true
+                        ? { op: 'unstage', paths: [selected.path] }
+                        : { op: 'stage', paths: [selected.path] }
+                    )
+                  }
+                >
+                  {selected.staged === true ? t('git.v2.unstageOne') : t('git.v2.stageOne')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-mini danger"
+                  disabled={actBusy}
+                  onClick={() => {
+                    if (window.confirm(t('git.v2.discardConfirm', { path: selected.path }))) {
+                      void runDiffGit({ op: 'discard', path: selected.path, untracked: selected.status === 'U' })
+                    }
+                  }}
+                >
+                  {t('git.v2.discard')}
+                </button>
               </div>
               <div className="diff-lines mono">
                 {detail.hunks.map((h, hi) => (

@@ -41,6 +41,128 @@ function relTime(iso: string, now = new Date()): string {
   return `${d.getFullYear()}-${md}`
 }
 
+/** 多泳道 SVG Commit Graph 配色（按泳道循环，适配暗色/浅色主题） */
+const GRAPH_LANE_COLORS = ['#4c8fd6', '#a78bfa', '#5cd186', '#e6b95c', '#ef6f6f']
+
+/** 解析 git --decorate refs 串为语义胶囊（HEAD / 远端 / tag / 本地分支） */
+function parseCommitRefs(refs?: string): Array<{ label: string; kind: 'head' | 'remote' | 'tag' | 'local' }> {
+  if (refs === undefined || refs.trim() === '') return []
+  const out: Array<{ label: string; kind: 'head' | 'remote' | 'tag' | 'local' }> = []
+  for (const raw of refs.split(',')) {
+    const part = raw.trim()
+    if (part === '') continue
+    if (part.startsWith('HEAD -> ')) {
+      out.push({ label: 'HEAD', kind: 'head' })
+      out.push({ label: part.slice('HEAD -> '.length).trim(), kind: 'local' })
+    } else if (part === 'HEAD') {
+      out.push({ label: 'HEAD', kind: 'head' })
+    } else if (part.startsWith('tag: ')) {
+      out.push({ label: part.slice('tag: '.length).trim(), kind: 'tag' })
+    } else if (part.includes('/')) {
+      out.push({ label: part, kind: 'remote' })
+    } else {
+      out.push({ label: part, kind: 'local' })
+    }
+  }
+  return out.slice(0, 3)
+}
+
+/**
+ * 彩色多泳道 SVG Commit Graph 单元格（按 design/git-workbench-v2.html）：
+ * 将 `git log --graph` ASCII 前缀解析为 SVG 竖线、贝塞尔分叉/合并弧线与节点圆点。
+ */
+function CommitGraphSvg({ graph, selected }: { graph: string; selected: boolean }): ReactElement {
+  const lines = graph.split('\n').filter((l) => l.length > 0)
+  const commitLine = lines.find((l) => l.includes('*')) ?? lines[lines.length - 1] ?? '* '
+  const starIdx = commitLine.indexOf('*')
+  const starLane = starIdx >= 0 ? Math.floor(starIdx / 2) : 0
+  const laneSpacing = 14
+  const padX = 12
+
+  const activeLanes = new Set<number>([starLane])
+  const curves: Array<{ from: number; to: number; dir: 'up' | 'down' }> = []
+  for (let li = 0; li < lines.length; li++) {
+    const ln = lines[li]!
+    const isBefore = li < lines.indexOf(commitLine)
+    for (let ci = 0; ci < ln.length; ci++) {
+      const ch = ln[ci]!
+      if (ch === '|' || ch === '*') {
+        activeLanes.add(Math.floor(ci / 2))
+      } else if (ch === '\\') {
+        const from = Math.floor(Math.max(0, ci - 1) / 2)
+        const to = Math.floor((ci + 1) / 2)
+        activeLanes.add(from)
+        activeLanes.add(to)
+        curves.push({ from, to, dir: isBefore ? 'up' : 'down' })
+      } else if (ch === '/') {
+        const from = Math.floor((ci + 1) / 2)
+        const to = Math.floor(Math.max(0, ci - 1) / 2)
+        activeLanes.add(from)
+        activeLanes.add(to)
+        curves.push({ from, to, dir: isBefore ? 'up' : 'down' })
+      }
+    }
+  }
+
+  const maxLane = Math.min(4, Math.max(1, ...activeLanes))
+  const width = Math.max(44, padX * 2 + maxLane * laneSpacing)
+  const laneX = (lane: number): number => padX + Math.min(lane, 4) * laneSpacing
+  const starColor = GRAPH_LANE_COLORS[starLane % GRAPH_LANE_COLORS.length]!
+
+  return (
+    <svg className="git-graph-svg" width={width} height={36} viewBox={`0 0 ${width} 36`} aria-hidden="true">
+      {[...activeLanes].map((lane) => {
+        const x = laneX(lane)
+        const color = GRAPH_LANE_COLORS[lane % GRAPH_LANE_COLORS.length]!
+        return (
+          <line
+            key={`l-${lane}`}
+            x1={x}
+            y1={0}
+            x2={x}
+            y2={36}
+            stroke={color}
+            strokeWidth={lane === starLane ? 1.8 : 1.4}
+            strokeOpacity={lane === starLane ? 0.65 : 0.42}
+          />
+        )
+      })}
+      {curves.map((c, idx) => {
+        const x1 = laneX(c.from)
+        const x2 = laneX(c.to)
+        const color = GRAPH_LANE_COLORS[Math.max(c.from, c.to) % GRAPH_LANE_COLORS.length]!
+        const yStart = c.dir === 'up' ? 0 : 18
+        const yEnd = c.dir === 'up' ? 18 : 36
+        const midY = (yStart + yEnd) / 2
+        return (
+          <path
+            key={`c-${idx}`}
+            d={`M ${x1} ${yStart} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${yEnd}`}
+            fill="none"
+            stroke={color}
+            strokeWidth={1.6}
+            strokeOpacity={0.78}
+          />
+        )
+      })}
+      <circle
+        cx={laneX(starLane)}
+        cy={18}
+        r={selected ? 4.8 : 4}
+        fill={selected ? starColor : 'var(--bg-panel)'}
+        stroke={starColor}
+        strokeWidth={2}
+      />
+    </svg>
+  )
+}
+
+function splitFilePath(path: string): { name: string; dir: string } {
+  const idx = path.lastIndexOf('/')
+  if (idx < 0) return { name: path, dir: '' }
+  return { name: path.slice(idx + 1) || path, dir: path.slice(0, idx) }
+}
+
 // ══════════════════════════ GitFrame（前台容器）══════════════════════════
 
 export function GitFrame() {
@@ -55,6 +177,7 @@ export function GitFrame() {
   const activateReview = useAppStore((s) => s.activateReview)
   const activateGit = useAppStore((s) => s.activateGit)
   const refreshReview = useAppStore((s) => s.refreshReview)
+  const mirrorStatusMap = useAppStore((s) => s.mirrorStatusMap)
 
   const projectId = gitPanel?.projectId ?? reviewState?.projectId ?? null
   const project = projectId !== null ? projects.find((p) => p.id === projectId) : undefined
@@ -223,14 +346,26 @@ export function GitFrame() {
   }
 
   const showRepoSelect = repos.length > 1 || (!project.isGit && repos.length >= 1)
+  const hasMirror = activeMirrorDir !== undefined
+  const isRemoteProj = project.connectionId !== undefined && project.connectionId !== ''
+  const modeTag = hasMirror
+    ? { text: t('git.v2.modeTagMirror'), cls: 'mirror' }
+    : isRemoteProj
+      ? { text: t('git.v2.modeTagRemote'), cls: 'remote' }
+      : { text: t('git.v2.modeTagLocal'), cls: 'local' }
+  const mirrorInfo = mirrorStatusMap[project.id]
+  const mirrorRemoteBranch = mirrorInfo?.remoteBranch
+  const mirrorBranchDiff =
+    mirrorRemoteBranch !== undefined && cur !== '' && cur !== mirrorRemoteBranch
 
   return (
     <div className="git-frame" data-testid="git-frame">
       <div className="git-head">
         <b>⑂ Git</b>
-        <span className="git-proj" title={project.dir}>
+        <span className="git-proj" title={selectedRepoDir ?? project.dir}>
           {project.name}
         </span>
+        <span className={`git-mode-pill ${modeTag.cls}`}>{modeTag.text}</span>
         {showRepoSelect && (
           <select
             className="git-repo-select"
@@ -309,6 +444,16 @@ export function GitFrame() {
           type="button"
           className="btn small"
           disabled={busy || !hasRepo}
+          title={t('git.v2.fetchDesc')}
+          data-testid="git-fetch-btn"
+          onClick={() => void runAction({ op: 'fetch', prune: true })}
+        >
+          ⟳ {t('git.v2.fetch')}
+        </button>
+        <button
+          type="button"
+          className="btn small"
+          disabled={busy || !hasRepo}
           title={t('git.pullTitle')}
           onClick={() => setDialog({ kind: 'pull' })}
         >
@@ -316,7 +461,7 @@ export function GitFrame() {
         </button>
         <button
           type="button"
-          className="btn small"
+          className="btn small primary"
           disabled={busy || !hasRepo}
           title={t('git.pushTitle')}
           onClick={() => setDialog({ kind: 'push' })}
@@ -324,12 +469,28 @@ export function GitFrame() {
           ⇪ {t('git.pushBtn')}
         </button>
       </div>
-      {statusError !== '' && <p className="inline-error git-status-err" role="alert">{statusError}</p>}
-      {notice !== '' && (
-        <p className="git-notice" role="status" data-testid="git-notice">
-          {notice}
-        </p>
+      {/* 模式 L 镜像拓扑横幅：直显本地镜像 ↔ 远端检出分支与异分支预警 */}
+      {hasMirror && (
+        <div className="git-topo-banner" data-testid="git-topo-banner">
+          <span className="git-topo-chip">
+            <span className="git-topo-dot" />
+            {t('git.v2.topoMidMirror')} <b className="mono">{cur || '…'}</b>
+          </span>
+          <span className="mono git-topo-arrow">⇄</span>
+          <span className="git-topo-chip">
+            {t('git.v2.topoEndHome')}
+            {mirrorRemoteBranch !== undefined && (
+              <> · <b className="mono">{mirrorRemoteBranch}</b></>
+            )}
+          </span>
+          {mirrorBranchDiff && (
+            <span className="git-topo-warn">⚠ {t('mirror.capRemoteDiff')}</span>
+          )}
+          <span style={{ flex: 1 }} />
+          <span className="mono git-topo-meta">autocrlf=false · updateInstead</span>
+        </div>
       )}
+      {statusError !== '' && <p className="inline-error git-status-err" role="alert">{statusError}</p>}
       <div className="git-body">
         {reposLoading ? (
           <p className="git-hint" role="status">{t('git.scanningRepos')}</p>
@@ -342,6 +503,21 @@ export function GitFrame() {
         ) : (
           <GitHistory projectId={projectId} repoArg={repoArg} status={status} statusError={statusError} busy={busy} runAction={runAction} openDialog={setDialog} localOf={localOf} onOpenWorktree={() => switchMode('worktree')} />
         )}
+      </div>
+      {/* 底栏状态与实时反馈条（design/git-workbench-v2.html） */}
+      <div className="git-status-bar">
+        <span className={`git-status-dot${statusError !== '' ? ' err' : busy ? ' busy' : ''}`} />
+        {notice !== '' ? (
+          <span className="git-notice-inline mono" role="status" data-testid="git-notice">
+            {notice}
+          </span>
+        ) : (
+          <span className="mono">
+            {busy ? t('common.loading') : `${cur || 'Git'} · ${status?.wcCount ?? 0} ${t('git.v2.topoWork')}`}
+          </span>
+        )}
+        <span style={{ flex: 1 }} />
+        <span className="mono git-status-keys">Ctrl+Enter {t('git.v2.commit')} · Esc</span>
       </div>
       {dialog !== null && (
         <GitDialog
@@ -379,6 +555,7 @@ function GitHistory(props: GitHistoryProps) {
   const [logError, setLogError] = useState('')
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState('')
+  const [branchFilter, setBranchFilter] = useState('')
   /** v2.2.7（用户需求）：分支过滤——null=--all 全分支；分支右键「查看提交记录」设置 */
   const [logBranch, setLogBranch] = useState<string | null>(null)
   const [sel, setSel] = useState<string | null>(null)
@@ -463,8 +640,16 @@ function GitHistory(props: GitHistoryProps) {
     })
   }
 
-  const localBranches = status?.branches.filter((b) => !b.isRemote) ?? []
-  const remoteBranches = status?.branches.filter((b) => b.isRemote) ?? []
+  const bkw = branchFilter.trim().toLowerCase()
+  const localBranches = (status?.branches.filter((b) => !b.isRemote) ?? []).filter(
+    (b) => bkw === '' || b.name.toLowerCase().includes(bkw)
+  )
+  const remoteBranches = (status?.branches.filter((b) => b.isRemote) ?? []).filter(
+    (b) => bkw === '' || b.name.toLowerCase().includes(bkw)
+  )
+  const stashes = (status?.stashes ?? []).filter(
+    (s) => bkw === '' || s.message.toLowerCase().includes(bkw)
+  )
   const kw = filter.trim().toLowerCase()
   const shown = commits.filter(
     (c) => kw === '' || c.subject.toLowerCase().includes(kw) || c.author.toLowerCase().includes(kw) || c.short.includes(kw)
@@ -522,38 +707,73 @@ function GitHistory(props: GitHistoryProps) {
 
   return (
     <div className="git-history" data-testid="git-history">
-      {/* 左：分支 */}
+      {/* 左：统一分支 + 远端 + Stash 导航栏 */}
       <div className="git-branches">
-        <div className="git-pane-head">
-          <span style={{ flex: 1 }}>{t('git.branches')}</span>
-          <button type="button" className="btn small" onClick={() => openDialog({ kind: 'newBranch' })}>
-            ＋ {t('git.newBranch')}
+        <div className="git-side-search">
+          <input
+            className="git-side-input"
+            placeholder={`${t('git.branches')} / Stash…`}
+            aria-label={`${t('git.branches')} / Stash`}
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn small primary"
+            title={t('git.newBranch')}
+            onClick={() => openDialog({ kind: 'newBranch' })}
+          >
+            ＋
           </button>
         </div>
         <div className="git-branch-list">
           {statusError !== '' && <p className="inline-error">{statusError}</p>}
-          <div className="git-branch-group">{t('git.groupLocal')}</div>
-          {localBranches.map((b) => (
-            <div
-              key={b.name}
-              className={status?.current === b.name ? 'git-branch-row current' : 'git-branch-row'}
-              data-testid="git-branch"
-              data-branch={b.name}
-              onClick={() => setSel(null)}
-              onContextMenu={(e) => {
-                e.preventDefault()
-                setCtxBranch({ x: e.clientX, y: e.clientY, name: b.name, isRemote: b.isRemote })
-              }}
-            >
-              {status?.current === b.name && <span className="git-cur-dot" aria-label={t('git.currentAria')}>●</span>}
-              <span className="git-branch-name" title={`${b.name}${b.short !== '' ? ` · ${b.short}` : ''}`}>
-                {b.name}
-              </span>
-              {b.ahead !== undefined && b.ahead > 0 && <span className="badge ahead">↑{b.ahead}</span>}
-              {b.behind !== undefined && b.behind > 0 && <span className="badge behind">↓{b.behind}</span>}
-            </div>
-          ))}
-          <div className="git-branch-group">{t('git.groupRemote')}</div>
+          <div className="git-branch-group">
+            <span>{t('git.groupLocal')}</span>
+            <span className="git-group-num mono">{localBranches.length}</span>
+          </div>
+          {localBranches.map((b) => {
+            const isCur = status?.current === b.name
+            return (
+              <div
+                key={b.name}
+                className={isCur ? 'git-branch-row current' : 'git-branch-row'}
+                data-testid="git-branch"
+                data-branch={b.name}
+                onClick={() => setSel(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  setCtxBranch({ x: e.clientX, y: e.clientY, name: b.name, isRemote: b.isRemote })
+                }}
+              >
+                <span className={isCur ? 'git-cur-dot' : 'git-idle-dot'} aria-label={isCur ? t('git.currentAria') : undefined}>
+                  {isCur ? '●' : '○'}
+                </span>
+                <span className="git-branch-name mono" title={`${b.name}${b.short !== '' ? ` · ${b.short}` : ''}`}>
+                  {b.name}
+                </span>
+                {b.ahead !== undefined && b.ahead > 0 && <span className="badge ahead">↑{b.ahead}</span>}
+                {b.behind !== undefined && b.behind > 0 && <span className="badge behind">↓{b.behind}</span>}
+                {!isCur && (
+                  <button
+                    type="button"
+                    className="git-branch-quick"
+                    disabled={busy}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void runAction({ op: 'switch', branch: b.name })
+                    }}
+                  >
+                    {t('git.v2.switchTo').replace(/\s*→$/, '')}
+                  </button>
+                )}
+              </div>
+            )
+          })}
+          <div className="git-branch-group">
+            <span>{t('git.groupRemote')}</span>
+            <span className="git-group-num mono">{remoteBranches.length}</span>
+          </div>
           {remoteBranches.map((b) => (
             <div
               key={b.name}
@@ -565,15 +785,43 @@ function GitHistory(props: GitHistoryProps) {
                 setCtxBranch({ x: e.clientX, y: e.clientY, name: b.name, isRemote: b.isRemote })
               }}
             >
-              <span className="git-branch-name" title={b.name}>
+              <span className="git-remote-ico" aria-hidden="true">☁</span>
+              <span className="git-branch-name mono" title={b.name}>
                 {b.name}
               </span>
             </div>
           ))}
+          {stashes.length > 0 && (
+            <>
+              <div className="git-branch-group">
+                <span>Stash</span>
+                <span className="git-group-num mono">{stashes.length}</span>
+              </div>
+              {stashes.map((s) => (
+                <div
+                  key={s.index}
+                  className="git-branch-row git-stash-side-row"
+                  data-testid="git-side-stash"
+                  title={`stash@{${s.index}}: ${s.message}`}
+                >
+                  <span className="git-stash-ico" aria-hidden="true">◫</span>
+                  <span className="git-branch-name">{s.message || `stash@{${s.index}}`}</span>
+                  <button
+                    type="button"
+                    className="git-branch-quick"
+                    disabled={busy}
+                    onClick={() => void runAction({ op: 'stashPop', index: s.index, apply: true })}
+                  >
+                    {t('git.stashApply')}
+                  </button>
+                </div>
+              ))}
+            </>
+          )}
         </div>
       </div>
 
-      {/* 中：提交时间线 */}
+      {/* 中：彩色多泳道 SVG 图谱时间线 */}
       <div className="git-log">
         <div className="git-pane-head">
           <input
@@ -600,7 +848,7 @@ function GitHistory(props: GitHistoryProps) {
               </button>
             </span>
           ) : (
-            <span className="muted" style={{ fontSize: 11 }}>
+            <span className="git-log-count-pill mono">
               {status?.current ?? ''} · {commits.length}
             </span>
           )}
@@ -618,39 +866,43 @@ function GitHistory(props: GitHistoryProps) {
           {loading && <p className="muted git-hint">{t('common.loading')}</p>}
           {!loading && logError !== '' && <p className="inline-error">{logError}</p>}
           {!loading && logError === '' && shown.length === 0 && <p className="muted git-hint">{t('git.emptyLog')}</p>}
-          {shown.map((c) => (
-            <div
-              key={c.hash}
-              className={sel === c.hash ? 'git-commit-row sel' : 'git-commit-row'}
-              data-testid="git-commit"
-              data-hash={c.short}
-              onClick={() => setSel(c.hash)}
-              onContextMenu={(e) => {
-                e.preventDefault()
-                setCtxCommit({ x: e.clientX, y: e.clientY, hash: c.hash })
-              }}
-            >
-              <span className="git-graph" aria-hidden="true">
-                {c.graph.split('').map((ch, i) => (
-                  <span key={i} className={ch === '*' ? 'g-dot' : ch === '|' ? 'g-line' : ch === '\\' || ch === '/' ? 'g-curve' : ch === '_' || ch === '.' ? 'g-line' : undefined}>
-                    {ch === '*' ? '●' : ch === '\\' ? '╲' : ch === '/' ? '╱' : ch === ' ' ? ' ' : ch === '_' ? '─' : ch === '.' ? '·' : ch}
+          {shown.map((c) => {
+            const refPills = parseCommitRefs(c.refs)
+            return (
+              <div
+                key={c.hash}
+                className={sel === c.hash ? 'git-commit-row sel' : 'git-commit-row'}
+                data-testid="git-commit"
+                data-hash={c.short}
+                onClick={() => setSel(c.hash)}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  setCtxCommit({ x: e.clientX, y: e.clientY, hash: c.hash })
+                }}
+              >
+                <CommitGraphSvg graph={c.graph} selected={sel === c.hash} />
+                <span className="git-commit-hash mono">{c.short}</span>
+                {refPills.length > 0 && (
+                  <span className="git-ref-pills">
+                    {refPills.map((rp) => (
+                      <span key={`${rp.kind}-${rp.label}`} className={`git-ref-pill ${rp.kind}`} title={rp.label}>
+                        {rp.label}
+                      </span>
+                    ))}
                   </span>
-                ))}
-              </span>
-              <span className="git-commit-hash">{c.short}</span>
-              {c.refs !== undefined && c.refs.includes('HEAD') && <span className="git-ref-tag">HEAD</span>}
-              <span className="git-commit-msg" title={c.subject}>
-                {c.subject}
-              </span>
-              <span className="git-commit-meta">
-                {c.author} · {relTime(c.date)}
-              </span>
-            </div>
-          ))}
+                )}
+                <span className="git-commit-msg" title={c.subject}>
+                  {c.subject}
+                </span>
+                <span className="git-commit-author">{c.author}</span>
+                <span className="git-commit-time mono">{relTime(c.date)}</span>
+              </div>
+            )
+          })}
         </div>
       </div>
 
-      {/* 右：提交详情 */}
+      {/* 右：卡片式提交详情 + 彩色文件徽章 */}
       <div className="git-detail">
         {detail === null ? (
           <p className="muted git-hint">{t('git.detailHint')}</p>
@@ -659,17 +911,46 @@ function GitHistory(props: GitHistoryProps) {
             <div className="git-detail-head">
               <p className="git-detail-msg">{detail.message || t('git.noMessage')}</p>
               <div className="git-detail-meta">
-                <code>{detail.hash.slice(0, 12)}</code>
+                <code className="mono">{detail.hash.slice(0, 12)}</code>
+                <span>{detail.author}</span>
+                <span>·</span>
+                <span className="mono">{relTime(detail.date)}</span>
+              </div>
+              <div className="git-detail-acts">
                 <button
                   type="button"
-                  className="btn small"
+                  className="git-act-btn"
+                  title={t('git.cherryPick')}
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm(t('git.cherryPickConfirm', { hash: detail.hash.slice(0, 8) }))) {
+                      void runAction({ op: 'cherryPick', hash: detail.hash })
+                    }
+                  }}
+                >
+                  Cherry-pick
+                </button>
+                <button
+                  type="button"
+                  className="git-act-btn"
+                  title={t('git.v2.revert')}
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm(`${t('git.v2.revert')} ${detail.hash.slice(0, 8)}?`)) {
+                      void runAction({ op: 'revert', hash: detail.hash })
+                    }
+                  }}
+                >
+                  ↩ Revert
+                </button>
+                <button
+                  type="button"
+                  className="git-act-btn"
+                  title={t('git.copyHash')}
                   onClick={() => void window.cwb.clipboardWriteText(detail.hash).catch(() => {})}
                 >
-                  {t('git.copyHash')}
+                  复制 Hash
                 </button>
-                <span>
-                  {detail.author} · {relTime(detail.date)}
-                </span>
               </div>
             </div>
             <div className="git-detail-files">
@@ -680,21 +961,26 @@ function GitHistory(props: GitHistoryProps) {
               )}
               {detailLoading && <p className="muted git-hint">{t('common.loading')}</p>}
               {!detailLoading && detail.files.length === 0 && <p className="muted git-hint">{t('git.noFiles')}</p>}
-              {detail.files.map((f) => (
-                <button
-                  type="button"
-                  key={`${f.status}-${f.path}`}
-                  className="git-file-row"
-                  title={f.oldPath !== undefined ? `${f.oldPath} → ${f.path}` : f.path}
-                  onClick={() => openFileDiff(detail.hash, f.path)}
-                >
-                  <span className={`git-st ${f.status}`}>{f.status}</span>
-                  <span className="git-file-path">{f.oldPath !== undefined ? `${f.oldPath} → ${f.path}` : f.path}</span>
-                  <span className="git-file-num">
-                    {f.add !== undefined && <span className="add">+{f.add}</span>} {f.del !== undefined && <span className="del">-{f.del}</span>}
-                  </span>
-                </button>
-              ))}
+              {detail.files.map((f) => {
+                const { name, dir } = splitFilePath(f.path)
+                return (
+                  <button
+                    type="button"
+                    key={`${f.status}-${f.path}`}
+                    className="git-file-row"
+                    title={f.oldPath !== undefined ? `${f.oldPath} → ${f.path}` : f.path}
+                    onClick={() => openFileDiff(detail.hash, f.path)}
+                  >
+                    <span className={`git-st-badge ${f.status}`}>{f.status}</span>
+                    <span className="git-file-name mono">{name}</span>
+                    {dir !== '' && <span className="git-file-dir mono">{dir}</span>}
+                    <span className="git-file-num mono">
+                      {f.add !== undefined && <span className="add">+{f.add}</span>}{' '}
+                      {f.del !== undefined && <span className="del">-{f.del}</span>}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           </>
         )}

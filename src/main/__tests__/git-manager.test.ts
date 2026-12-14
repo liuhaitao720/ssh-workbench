@@ -4,13 +4,17 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   branchesArgs,
+  commitArgs,
   commitDetailArgs,
   commitNumstatArgs,
   commitFileDiffArgs,
   cherryPickArgs,
   createBranchArgs,
   deleteBranchArgs,
+  discardArgs,
   discoverLocalGitRepos,
+  fetchArgs,
+  isSafeGitPath,
   isSafeHash,
   isSafeRef,
   isSafeRemoteName,
@@ -28,6 +32,9 @@ import {
   parseStashList,
   parseTrack,
   pullArgs,
+  revertArgs,
+  stageArgs,
+  unstageArgs,
   pushArgs,
   stashDropArgs,
   stashPopArgs,
@@ -243,5 +250,27 @@ describe('v2.2.5 命令构造（模式旗标）', () => {
       { name: 'a', relPath: 'a', dir: '/home/dev/nic/a' },
       { name: 'sub/b', relPath: 'sub/b', dir: '/home/dev/nic/sub/b' }
     ])
+  })
+
+  it('v2.8 Git 工作台 v2 动作参数构造与安全路径校验', () => {
+    expect(isSafeGitPath('src/a.ts')).toBe(true)
+    expect(isSafeGitPath('../secret')).toBe(false)
+    expect(isSafeGitPath('/etc/passwd')).toBe(false)
+    expect(isSafeGitPath('C:\\win')).toBe(false)
+    expect(isSafeGitPath('.')).toBe(false)
+    expect(isSafeGitPath('./')).toBe(false)
+    expect(isSafeGitPath(':/')).toBe(false)
+    expect(isSafeGitPath(':(top)a.ts')).toBe(false)
+    expect(isSafeGitPath('src/*.ts')).toBe(false)
+    expect(stageArgs()).toEqual(['add', '-A'])
+    expect(stageArgs(['src/a.ts'])).toEqual(['add', '--', 'src/a.ts'])
+    expect(unstageArgs()).toEqual(['reset', 'HEAD', '--'])
+    expect(unstageArgs(['src/a.ts'])).toEqual(['reset', 'HEAD', '--', 'src/a.ts'])
+    expect(discardArgs('src/a.ts', false)).toEqual(['checkout', '--', 'src/a.ts'])
+    expect(discardArgs('new.txt', true)).toEqual(['clean', '-fd', '--', 'new.txt'])
+    expect(commitArgs(' fix: ok ', false)).toEqual(['commit', '-m', 'fix: ok'])
+    expect(commitArgs(' fix: amend ', true)).toEqual(['commit', '--amend', '-m', 'fix: amend'])
+    expect(fetchArgs(true)).toEqual(['fetch', 'origin', '--prune'])
+    expect(revertArgs('abc1234')).toEqual(['revert', '--no-edit', 'abc1234'])
   })
 })

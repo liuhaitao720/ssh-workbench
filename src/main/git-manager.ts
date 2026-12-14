@@ -402,6 +402,45 @@ export function remoteRemoveArgs(name: string): string[] {
   return ['remote', 'remove', name]
 }
 
+// ── v2.8 Git 工作台 v2：变更暂存 / 取消暂存 / 放弃修改 / 提交 / fetch / revert ──
+
+/** 仓库相对路径校验：非空、无控制字符/通配符/Git pathspec magic、禁止 `.`/`..` 与绝对路径 */
+export function isSafeGitPath(p: unknown): p is string {
+  if (typeof p !== 'string') return false
+  const s = p.trim()
+  if (s === '' || s.length > 1024 || /[\x00-\x1f\x7f]/.test(s)) return false
+  if (s === '.' || s.startsWith(':') || /[*?[\]]/.test(s)) return false
+  if (s.startsWith('/') || s.startsWith('\\') || /^[a-zA-Z]:/.test(s)) return false
+  const segs = s.split(/[\\/]/).filter((seg) => seg !== '')
+  if (segs.length === 0) return false
+  return !segs.some((seg) => seg === '..' || seg === '.')
+}
+
+export function stageArgs(paths?: string[]): string[] {
+  return paths !== undefined && paths.length > 0 ? ['add', '--', ...paths] : ['add', '-A']
+}
+
+export function unstageArgs(paths?: string[]): string[] {
+  return paths !== undefined && paths.length > 0 ? ['reset', 'HEAD', '--', ...paths] : ['reset', 'HEAD', '--']
+}
+
+export function discardArgs(path: string, untracked?: boolean): string[] {
+  return untracked === true ? ['clean', '-fd', '--', path] : ['checkout', '--', path]
+}
+
+export function commitArgs(message: string, amend?: boolean): string[] {
+  const trimmed = message.trim()
+  return amend === true ? ['commit', '--amend', '-m', trimmed] : ['commit', '-m', trimmed]
+}
+
+export function fetchArgs(prune?: boolean): string[] {
+  return prune === true ? ['fetch', 'origin', '--prune'] : ['fetch', 'origin']
+}
+
+export function revertArgs(hash: string): string[] {
+  return ['revert', '--no-edit', hash]
+}
+
 // ── 子目录多仓库发现与路径校验（multi-repo 非 git 容器项目支持）──────────
 
 const SKIP_SCAN_DIRS = new Set([

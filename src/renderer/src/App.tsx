@@ -105,7 +105,10 @@ export function App() {
   const pendingServerInstall = useAppStore((s) => s.pendingServerInstall)
   // v2.3.0（6.7）：引导卡只在主区前台是任务区时显示
   const gitActive = useAppStore((s) => s.gitActive)
+  const gitPanel = useAppStore((s) => s.gitPanel)
   const reviewActive = useAppStore((s) => s.reviewActive)
+  const reviewState = useAppStore((s) => s.reviewState)
+  const gitFullscreen = (gitActive && gitPanel !== null) || (reviewActive && reviewState !== null)
 
   /**
    * 引导卡「连接远程服务器」：直达设置中心的「连接与自检」。该分类只在远程作用域可见——本机作用域下
@@ -141,7 +144,7 @@ export function App() {
   const shortcutSheetOpen = useAppStore((s) => s.shortcutSheetOpen)
 
   return (
-    <div className="app">
+    <div className={`app${gitFullscreen ? ' git-fullscreen' : ''}`}>
       <SmokeBridge smoke={isSmokeMode} />
       {/* v2.3.0（5.4）：侧栏、主区、各浮层各包一层错误边界——子面抛错只降级本面，其余照常。
           TabBar 不在 App 级再包：S5 已在其内部给 tab 区、胶囊区、收件箱各包了边界（避免双层）。
