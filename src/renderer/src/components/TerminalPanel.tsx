@@ -273,6 +273,25 @@ function TerminalView({ task, active }: { task: TaskRecord; active: boolean }) {
           window.cwb.ptyWrite(task.id, '\x1b\r')
           return false
         }
+        // v2.7.1 拦截任务终端中的裸 Ctrl+Z（^Z / 0x1A / SIGTSTP）与 Ctrl+\（^\ / 0x1C / SIGQUIT）：
+        // 任务 PTY 直接运行 CLI Agent（claude / codebuddy / agy），无外层交互式 shell 可 fg 恢复；
+        // 透传 \x1a 会挂起僵死、透传 \x1c 会强制 SIGQUIT 绕过会话保存，三类 CLI 任务终端统一拦截
+        // （裸 SSH 终端 SshConsoleView 与本机 shell 终端 TermHost 保留正常作业控制）。
+        if (
+          !ev.isComposing &&
+          ev.ctrlKey &&
+          !ev.shiftKey &&
+          !ev.altKey &&
+          !ev.metaKey &&
+          (ev.key.toLowerCase() === 'z' ||
+            ev.code === 'KeyZ' ||
+            ev.key === '\\' ||
+            ev.code === 'Backslash')
+        ) {
+          ev.preventDefault()
+          ev.stopPropagation()
+          return false
+        }
         // v1.0.8 面板内搜索（VS Code/Windows Terminal 惯例 Ctrl+Shift+F）
         if (ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.key.toLowerCase() === 'f') {
           useAppStore.getState().openSearch()

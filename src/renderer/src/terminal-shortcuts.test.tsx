@@ -117,6 +117,37 @@ describe('任务终端（TerminalPanel）：白名单键在 xterm 自定义按�
     expect(activeTaskId()).toBe('t1')
   })
 
+  it('任务终端拦截裸 Ctrl+Z 与 Ctrl+\\（claude / codebuddy / agy 统一生效）：不向 PTY 发 \\x1a / \\x1c', async () => {
+    const cliTasks = [
+      makeTask({ id: 't-claude', projectId: 'pt', name: 'claude', status: 'running', agentId: 'claude' }),
+      makeTask({ id: 't-cb', projectId: 'pt', name: 'cb', status: 'running', agentId: 'codebuddy' }),
+      makeTask({ id: 't-agy', projectId: 'pt', name: 'agy', status: 'running', agentId: 'agy' })
+    ]
+    useAppStore.setState({
+      tasks: cliTasks,
+      openTaskIds: cliTasks.map((t) => t.id),
+      activeTaskId: 't-claude'
+    })
+    const api = installCwbMock({ projects: [project], tasks: cliTasks })
+    render(<TerminalPanel />)
+    await waitFor(() => {
+      for (const t of cliTasks) expect(terminalCache.get(t.id)).toBeDefined()
+    })
+
+    for (const t of cliTasks) {
+      act(() => useAppStore.setState({ activeTaskId: t.id }))
+      const ta = textareaOf(t.id)
+      ta.focus()
+      // Ctrl+Z（常规与 IME Process + KeyZ）
+      expect(press(ta, { key: 'z', code: 'KeyZ', ctrlKey: true, keyCode: 90 }).defaultPrevented).toBe(true)
+      expect(press(ta, { key: 'Process', code: 'KeyZ', ctrlKey: true, keyCode: 90 }).defaultPrevented).toBe(true)
+      // Ctrl+\（常规与中文 IME 顿号位 Process + Backslash）
+      expect(press(ta, { key: '\\', code: 'Backslash', ctrlKey: true, keyCode: 220 }).defaultPrevented).toBe(true)
+      expect(press(ta, { key: 'Process', code: 'Backslash', ctrlKey: true, keyCode: 220 }).defaultPrevented).toBe(true)
+    }
+    expect(api.ptyWrite).not.toHaveBeenCalled()
+  })
+
   it('Ctrl+3 → 第 3 个 tab（白名单：不向 TUI 发 ESC）；Ctrl+Shift+Tab → 上一个；Ctrl+9 越界不变', async () => {
     const api = await mountPanel()
     press(textareaOf('t1'), { key: '3', code: 'Digit3', ctrlKey: true, keyCode: 51 })
