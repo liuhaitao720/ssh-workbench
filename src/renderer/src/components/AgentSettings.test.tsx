@@ -271,4 +271,150 @@ describe('CodeBuddy 账号切换', () => {
     expect(screen.getByText('Antigravity CLI（agy）')).toBeDefined()
     expect(screen.getByText('agy models')).toBeDefined()
   })
+
+  it('本机作用域：先检查更新 → 显示新版本与「更新」按钮 → 点击执行 agy update 并刷新版本', async () => {
+    const api = installCwbMock({ projects: [], tasks: [] })
+    vi.mocked(api.checkAgyUpdate).mockResolvedValue({
+      current: '1.5.20',
+      latest: '1.5.27',
+      upToDate: false
+    })
+    vi.mocked(api.runCliCommand)
+      .mockResolvedValueOnce({ commandId: 'cmd-agy-v1' })
+      .mockResolvedValueOnce({ commandId: 'cmd-agy-u1' })
+      .mockResolvedValueOnce({ commandId: 'cmd-agy-upd' })
+      .mockResolvedValueOnce({ commandId: 'cmd-agy-v2' })
+      .mockResolvedValueOnce({ commandId: 'cmd-agy-u2' })
+    render(<AgentSettings isLocalScope onOpenSection={() => {}} />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-agy-v1', data: '1.5.20\n' })
+        cb({ commandId: 'cmd-agy-v1', type: 'exit', exitCode: 0 })
+      }
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-agy-u1', data: 'ok\n' })
+        cb({ commandId: 'cmd-agy-u1', type: 'exit', exitCode: 0 })
+      }
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }))
+    // 未检查前只有「检查更新」，不直接展示「更新」按钮
+    expect(screen.queryByRole('button', { name: '更新' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(api.checkAgyUpdate).toHaveBeenCalledWith(undefined)
+    expect(screen.getByText(/1\.5\.20.*1\.5\.27.*可更新/)).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(api.runCliCommand).toHaveBeenCalledWith('agy update', undefined)
+    expect((screen.getByRole('button', { name: '更新中…' }) as HTMLButtonElement).disabled).toBe(true)
+
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-agy-upd', data: 'Updated to 1.5.27\n' })
+        cb({ commandId: 'cmd-agy-upd', type: 'exit', exitCode: 0 })
+      }
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('log').textContent).toContain('Updated to 1.5.27')
+
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-agy-v2', data: '1.5.27\n' })
+        cb({ commandId: 'cmd-agy-v2', type: 'exit', exitCode: 0 })
+      }
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-agy-u2', data: 'ok\n' })
+        cb({ commandId: 'cmd-agy-u2', type: 'exit', exitCode: 0 })
+      }
+    })
+    expect(screen.getByText(/版本 1\.5\.27 · 已登录/)).toBeDefined()
+  })
+
+  it('SSH 远程作用域：检查更新与升级均透传 connectionId；已是最新时不展示「更新」按钮', async () => {
+    const api = installCwbMock({
+      projects: [],
+      tasks: [],
+      connections: [makeConnection({ id: 'c1', name: 'VM' })]
+    })
+    vi.mocked(api.checkAgyUpdate)
+      .mockResolvedValueOnce({ current: '1.5.27', latest: '1.5.27', upToDate: true })
+      .mockResolvedValueOnce({ current: '1.5.20', latest: '1.5.27', upToDate: false })
+    vi.mocked(api.runCliCommand)
+      .mockResolvedValueOnce({ commandId: 'cmd-r-v1' })
+      .mockResolvedValueOnce({ commandId: 'cmd-r-u1' })
+      .mockResolvedValueOnce({ commandId: 'cmd-r-upd' })
+      .mockResolvedValueOnce({ commandId: 'cmd-r-v2' })
+      .mockResolvedValueOnce({ commandId: 'cmd-r-u2' })
+    render(<AgentSettings isLocalScope={false} connectionId="c1" onOpenSection={() => {}} />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-r-v1', data: '1.5.20\n' })
+        cb({ commandId: 'cmd-r-v1', type: 'exit', exitCode: 0 })
+      }
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-r-u1', data: 'ok\n' })
+        cb({ commandId: 'cmd-r-u1', type: 'exit', exitCode: 0 })
+      }
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }))
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(api.checkAgyUpdate).toHaveBeenCalledWith('c1')
+    expect(screen.getByText(/已是最新/)).toBeDefined()
+    expect(screen.queryByRole('button', { name: '更新' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(api.runCliCommand).toHaveBeenCalledWith('agy update', 'c1')
+
+    act(() => {
+      for (const cb of api.cliOutputCallbacks) {
+        cb({ commandId: 'cmd-r-upd', data: 'Remote agy updated\n' })
+        cb({ commandId: 'cmd-r-upd', type: 'exit', exitCode: 0 })
+      }
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('log').textContent).toContain('Remote agy updated')
+    expect(api.runCliCommand).toHaveBeenLastCalledWith('agy --version', 'c1')
+  })
 })

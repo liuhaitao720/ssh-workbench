@@ -1285,6 +1285,8 @@ export interface CWBApi {
   getClaudeVersionInfo(cid?: string): Promise<{ version: string; path: string }>
   /** 检查更新（npm registry 对比；无 node 环境 degraded=true） */
   checkClaudeUpdate(cid?: string): Promise<{ current: string; latest: string; upToDate: boolean; degraded?: boolean }>
+  /** 检查 Antigravity CLI (agy) 更新（官方 manifest 对比；查询失败 degraded=true） */
+  checkAgyUpdate(cid?: string): Promise<{ current: string; latest: string; upToDate: boolean; degraded?: boolean }>
   /** 下载安装 claude CLI（固定模板：native=官方安装器 / npm=npm install -g；输出走 onCliOutput） */
   installClaudeCli(method: 'native' | 'npm', cid?: string): Promise<{ commandId: string }>
   /** v2.4.2 安装 CodeBuddy CLI（本机固定 npm 模板 / 远程 sudo -S 通道；输出走 onCliOutput） */

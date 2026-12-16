@@ -19,6 +19,7 @@ import type {
   AgyUsageResult
 } from '../../shared/types'
 import { usageSampleKey } from '../../shared/usage-sample-key'
+import { compareSemver, extractSemver, type ClaudeUpdateInfo } from '../claude-version'
 import { IS_WIN, mergeAugmentedPath } from '../platform'
 
 const execFileAsync = promisify(execFile)
@@ -424,4 +425,72 @@ export async function fetchAgyUsage(opts?: {
 
   agyUsageInFlight.set(key, task)
   return task
+}
+
+/** Antigravity CLI 官方发布清单基址（来源：https://antigravity.google/cli/install.sh） */
+export const AGY_MANIFEST_BASE_URL =
+  'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
+const AGY_VERSION_TIMEOUT_MS = 8_000
+
+/** Node platform/arch → Antigravity manifest 平台标识 */
+export function agyManifestPlatform(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
+): string {
+  const mappedArch = arch === 'arm64' ? 'arm64' : 'amd64'
+  if (platform === 'win32') return `windows_${mappedArch}`
+  if (platform === 'darwin') return `darwin_${mappedArch}`
+  return `linux_${mappedArch}`
+}
+
+/** 从官方发布清单拉取 agy 最新版本号 */
+export async function fetchLatestAgyVersion(
+  manifestPlatform: string = agyManifestPlatform(),
+  fetchImpl: typeof fetch = fetch
+): Promise<string> {
+  const res = await fetchImpl(`${AGY_MANIFEST_BASE_URL}/${manifestPlatform}.json`, {
+    signal: AbortSignal.timeout(AGY_VERSION_TIMEOUT_MS)
+  })
+  if (!res.ok) throw new Error(`agy manifest HTTP ${res.status}`)
+  const json = (await res.json()) as { version?: unknown }
+  const version = typeof json.version === 'string' ? extractSemver(json.version) : ''
+  if (version === '') throw new Error('agy manifest missing version')
+  return version
+}
+
+/** 探测本机 agy 当前版本（semver；未安装或失败返回 ''） */
+export async function getLocalAgyVersion(): Promise<string> {
+  try {
+    const bin = await resolveAgyCommand()
+    const { stdout, stderr } = await execFileAsync(bin, ['--version'], {
+      env: buildAgyEnv(),
+      timeout: AGY_VERSION_TIMEOUT_MS
+    })
+    return extractSemver(`${stdout}\n${stderr}`)
+  } catch {
+    return ''
+  }
+}
+
+/** 检查本机 agy 更新：对比本机 --version 与官方清单 latest；查询失败 → degraded */
+export async function checkAgyUpdate(opts?: {
+  fetchImpl?: typeof fetch
+  currentVersion?: () => Promise<string>
+  manifestPlatform?: string
+}): Promise<ClaudeUpdateInfo> {
+  const current = extractSemver(await (opts?.currentVersion ?? getLocalAgyVersion)())
+  let latest = ''
+  let degraded = false
+  try {
+    latest = await fetchLatestAgyVersion(opts?.manifestPlatform, opts?.fetchImpl)
+  } catch {
+    degraded = true
+  }
+  if (latest === '') degraded = true
+  return {
+    current,
+    latest,
+    upToDate: current !== '' && latest !== '' && compareSemver(current, latest) >= 0,
+    ...(degraded ? { degraded: true } : {})
+  }
 }

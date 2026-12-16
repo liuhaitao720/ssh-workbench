@@ -177,6 +177,10 @@ const api: CWBApi = {
     ipcRenderer.invoke(IpcChannels.UpdateCheck, cid) as Promise<
       { current: string; latest: string; upToDate: boolean; degraded?: boolean }
     >,
+  checkAgyUpdate: (cid?: string) =>
+    ipcRenderer.invoke(IpcChannels.AgyUpdateCheck, cid) as Promise<
+      { current: string; latest: string; upToDate: boolean; degraded?: boolean }
+    >,
   installClaudeCli: (method: 'native' | 'npm', cid?: string) =>
     ipcRenderer.invoke(IpcChannels.InstallCli, cid, method) as Promise<{ commandId: string }>,
   installCodebuddyCli: (cid?: string) =>

@@ -409,6 +409,7 @@ export function installCwbMock(
     // 路径须转义反斜杠（'C:\claude.cmd' 的 \c 会被吞成 'C:claude.cmd'，失真）
     getClaudeVersionInfo: vi.fn(async () => ({ version: '2.1.301', path: 'C:\\claude.cmd' })),
     checkClaudeUpdate: vi.fn(async () => ({ current: '2.1.301', latest: '2.1.304', upToDate: false })),
+    checkAgyUpdate: vi.fn(async () => ({ current: '1.5.20', latest: '1.5.27', upToDate: false })),
     installClaudeCli: vi.fn(async () => ({ commandId: 'install-test' })),
     installCodebuddyCli: vi.fn(async () => ({ commandId: 'cb-install-test' })),
     codebuddyAccountCommand: vi.fn(async () => ({ commandId: 'cb-account-test' })),

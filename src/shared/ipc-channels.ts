@@ -31,6 +31,7 @@ const HANDLE = {
   CliKill: 'cwb:cli:kill',
   VersionGet: 'cwb:version:get',
   UpdateCheck: 'cwb:update:check',
+  AgyUpdateCheck: 'cwb:agy-update:check',
   InstallCli: 'cwb:install:cli',
   InstallCodebuddyCli: 'cwb:install:codebuddy-cli',
   CodebuddyAccountCommand: 'cwb:codebuddy:account-command',

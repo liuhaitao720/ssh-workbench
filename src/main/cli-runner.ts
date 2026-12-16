@@ -5,7 +5,13 @@ import { spawn as ptySpawn, type IPty } from 'node-pty'
 import type { CliOutputEvent } from '../shared/types'
 import { translate, type Language } from '../shared/i18n'
 import { buildClaudeEnv, resolveClaudeCommand } from './pty-manager'
-import { isAgyCliToken, resolveAgyCommand } from './agents/agy'
+import {
+  AGY_MANIFEST_BASE_URL,
+  fetchLatestAgyVersion,
+  isAgyCliToken,
+  resetAgyCommandCache,
+  resolveAgyCommand
+} from './agents/agy'
 import { resolveCodebuddyCommand } from './agents/codebuddy'
 import { IS_WIN, killTreeSync, nativeInstallTemplateFor, npmInstallTemplateFor } from './platform'
 import type { ConnectionManager } from './ssh/connection-manager'
@@ -29,6 +35,9 @@ import { compareSemver, extractSemver, fetchLatestFromRegistry, type ClaudeUpdat
 
 /** 子命令冻结白名单（v0.5③ 守门评审：不为单条命令放宽；npm 形态安装走 installClaudeCli 固定模板） */
 export const CLI_SUBCOMMAND_WHITELIST: ReadonlySet<string> = new Set(['plugin', 'update', 'upgrade', 'mcp'])
+
+/** agy 受控子命令白名单（只读探测 --version / usage + 自更新 update，不放开自由命令面） */
+export const AGY_SUBCOMMAND_WHITELIST: ReadonlySet<string> = new Set(['--version', 'usage', 'update'])
 
 /** cmd.exe 元字符黑名单（任一 token 命中即拒绝；含换行防多语句注入）。
  *  v1.3 跨平台不变量：Linux 直 execvp（argv 数组无 shell）下这些字符全部惰性，
@@ -117,13 +126,13 @@ export function validateClaudeCommand(
   const tokens = tokenizeCommand(input)
   if (tokens.length === 0) throw new Error(t('cli.errEmpty'))
   const first = tokens[0] ?? ''
-  // agy 只读探测缝：仅 --version / usage 两个只读子命令，不放开自由命令面
+  // agy 受控子命令白名单：仅 --version / usage / update，不放开自由命令面
   if (isAgyCliToken(first)) {
     const agyOffending = tokens.find((t2) => CMD_METACHARS.test(t2))
     if (agyOffending !== undefined) {
       throw new Error(t('cli.errMetachar', { word: agyOffending }))
     }
-    if (tokens.length !== 2 || (tokens[1] !== '--version' && tokens[1] !== 'usage')) {
+    if (tokens.length !== 2 || !AGY_SUBCOMMAND_WHITELIST.has(tokens[1] ?? '')) {
       throw new Error(t('cli.errAgySubNotAllowed', { word: tokens[1] ?? '' }))
     }
     return tokens
@@ -173,16 +182,17 @@ export class CliRunner {
    */
   async run(userCommand: string): Promise<{ commandId: string }> {
     const tokens = validateClaudeCommand(userCommand, this.callbacks.language?.() ?? 'zh')
-    const bin = isAgyCliToken(tokens[0] ?? '')
-      ? await resolveAgyCommand()
-      : await resolveClaudeCommand()
+    const isAgy = isAgyCliToken(tokens[0] ?? '')
+    const bin = isAgy ? await resolveAgyCommand() : await resolveClaudeCommand()
     // 受控 args：白名单校验后的 token 数组（无元字符），二进制路径取 main 解析结果——不回拼原文
     // v1.0 乱码修复（win）：npm 子进程在中文 Windows 输出 GBK——chcp 65001 切 UTF-8（输出串行生效）
-    if (IS_WIN) {
-      return this.spawnFixed('cmd.exe', ['/c', 'chcp 65001>nul&&' + bin, ...tokens.slice(1)])
+    const res = IS_WIN
+      ? await this.spawnFixed('cmd.exe', ['/c', 'chcp 65001>nul&&' + bin, ...tokens.slice(1)])
+      : await this.spawnFixed(bin, [...tokens.slice(1)])
+    if (isAgy && tokens[1] === 'update') {
+      this.onceExit(res.commandId, () => resetAgyCommandCache())
     }
-    // Linux：直 spawn 解析出的二进制（execvp 无壳，env 已含增强 PATH）
-    return this.spawnFixed(bin, [...tokens.slice(1)])
+    return res
   }
 
   /**
@@ -304,11 +314,10 @@ export class CliRunner {
     if (offending !== undefined) {
       throw new Error(translate(this.callbacks.language?.() ?? 'zh', 'cli.errMetachar', { word: offending }))
     }
-    return this.execRemoteTracked(
-      connection,
-      connectionId,
-      bashIcCommand([isAgyCliToken(tokens[0] ?? '') ? 'agy' : 'claude', ...tokens.slice(1)])
-    )
+    const remoteCommand = isAgyCliToken(tokens[0] ?? '')
+      ? buildRemoteAgyCommand(tokens[1] ?? '')
+      : bashIcCommand(['claude', ...tokens.slice(1)])
+    return this.execRemoteTracked(connection, connectionId, remoteCommand)
   }
 
   /**
@@ -388,6 +397,21 @@ export function posixQuote(s: string): string {
 /** 受控 token → `bash -ic '<tokens...>'`（交互 shell 读 .bashrc 破 nvm PATH 墙——S2/S4/S7 实证） */
 export function bashIcCommand(tokens: readonly string[]): string {
   const script = tokens.map(posixQuote).join(' ')
+  return `bash -ic ${posixQuote(script)}`
+}
+
+/**
+ * 远端 agy 受控命令构造（--version / usage / update）：
+ * 走 `bash -ic` 保留 .bashrc 中的代理与自定义 PATH，同时补齐 ~/.local/bin 等常见安装目录
+ * （部分发行版默认仅在 ~/.profile 中加入 ~/.local/bin），并尊重 CWB_REMOTE_AGY_BIN 覆盖。
+ */
+export function buildRemoteAgyCommand(subcommand: string): string {
+  const bin = process.env.CWB_REMOTE_AGY_BIN ?? 'agy'
+  const qBin = posixQuote(bin)
+  const qSub = posixQuote(subcommand)
+  const script = bin.includes('/')
+    ? `${qBin} ${qSub}`
+    : `export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; ${qBin} ${qSub}`
   return `bash -ic ${posixQuote(script)}`
 }
 
@@ -489,6 +513,63 @@ export async function checkClaudeUpdateRemote(
         'npm view timed out'
       )
       latest = extractSemver(r.stdout.replace(/^﻿/, '').trim())
+    } catch {
+      degraded = true
+    }
+  }
+  if (latest === '') degraded = true
+  return {
+    current,
+    latest,
+    upToDate: current !== '' && latest !== '' && compareSemver(current, latest) >= 0,
+    ...(degraded ? { degraded: true } : {})
+  }
+}
+
+/** 远端 agy 版本探测（buildRemoteAgyCommand('--version') → semver；失败 ''=未安装） */
+export async function remoteAgyVersion(
+  connection: ConnectionManager,
+  connectionId: string
+): Promise<string> {
+  const r = await withTimeout(
+    connection.exec(connectionId, buildRemoteAgyCommand('--version')),
+    REMOTE_CMD_TIMEOUT_MS,
+    'agy --version timed out'
+  ).catch(() => null)
+  if (r === null || r.code !== 0) return ''
+  return extractSemver(mergeRemoteOutput(r.stdout, r.stderr))
+}
+
+/**
+ * 远端检查 agy 更新：current=VM 内 agy --version；latest=客户端直查官方清单（快），
+ * 失败回退 VM 内 `curl -fsSL`（复用远端代理/网络），再失败 degraded。
+ */
+export async function checkAgyUpdateRemote(
+  connection: ConnectionManager,
+  connectionId: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<ClaudeUpdateInfo> {
+  const current = await remoteAgyVersion(connection, connectionId)
+  const manifestUrl = `${AGY_MANIFEST_BASE_URL}/linux_amd64.json`
+  let latest = ''
+  let degraded = false
+  try {
+    latest = await fetchLatestAgyVersion('linux_amd64', fetchImpl)
+  } catch {
+    try {
+      const r = await withTimeout(
+        connection.exec(connectionId, bashIcCommand(['curl', '-fsSL', manifestUrl])),
+        REMOTE_CMD_TIMEOUT_MS,
+        'curl agy manifest timed out'
+      )
+      if (r.code === 0) {
+        const text = mergeRemoteOutput(r.stdout, r.stderr)
+        const jsonStart = text.indexOf('{')
+        if (jsonStart >= 0) {
+          const parsed = JSON.parse(text.slice(jsonStart)) as { version?: unknown }
+          if (typeof parsed.version === 'string') latest = extractSemver(parsed.version)
+        }
+      }
     } catch {
       degraded = true
     }

@@ -84,18 +84,49 @@ export function AgentSettings({
   const [installCmdId, setInstallCmdId] = useState<string | null>(null)
   const [installError, setInstallError] = useState('')
   const installCmdRef = useRef<string | null>(null)
+  const [agyUpdateInfo, setAgyUpdateInfo] = useState<{
+    current: string
+    latest: string
+    upToDate: boolean
+    degraded?: boolean
+  } | null>(null)
+  const [agyChecking, setAgyChecking] = useState(false)
+  const [agyUpdateCmdId, setAgyUpdateCmdId] = useState<string | null>(null)
+  const [agyUpdateStarting, setAgyUpdateStarting] = useState(false)
+  const [agyUpdateRunning, setAgyUpdateRunning] = useState(false)
+  const [agyUpdateError, setAgyUpdateError] = useState('')
+  const agyUpdateCmdRef = useRef<string | null>(null)
+  const agyScopeGenRef = useRef(0)
+  const [agyProbeSeq, setAgyProbeSeq] = useState(0)
   const [confirmPrompt, setConfirmPrompt] = useState<ConfirmPromptState | null>(null)
   useEffect(
     () => () => {
+      agyScopeGenRef.current += 1
       const accountId = accountCmdRef.current
       if (accountId !== null) void window.cwb.killCliCommand(accountId)
       const id = installCmdRef.current
       if (id !== null) void window.cwb.killCliCommand(id)
+      const agyId = agyUpdateCmdRef.current
+      if (agyId !== null) void window.cwb.killCliCommand(agyId)
       const remoteSid = remoteAccountSidRef.current
       if (remoteSid !== null) cancelCodebuddyAccountShell(remoteSid)
     },
     []
   )
+  useEffect(() => {
+    agyScopeGenRef.current += 1
+    const prevId = agyUpdateCmdRef.current
+    if (prevId !== null) {
+      void window.cwb.killCliCommand(prevId)
+      agyUpdateCmdRef.current = null
+    }
+    setAgyUpdateInfo(null)
+    setAgyChecking(false)
+    setAgyUpdateCmdId(null)
+    setAgyUpdateStarting(false)
+    setAgyUpdateRunning(false)
+    setAgyUpdateError('')
+  }, [isLocalScope, connectionId])
 
   const defaultAgentId = useAppStore((s) => s.uiSettings.defaultAgentId) ?? 'claude'
   const setDefaultAgent = useAppStore((s) => s.setDefaultAgent)
@@ -109,7 +140,7 @@ export function AgentSettings({
   const [windowMsg, setWindowMsg] = useState('')
   useEffect(() => setWindowDraft(String(contextWindowTokens)), [contextWindowTokens])
 
-  // agy 只读状态探测：复用受控 CLI 通道（白名单仅 agy --version / agy usage），不新增 IPC
+  // agy 状态探测：复用受控 CLI 通道（白名单 --version / usage / update），不新增 IPC
   const [agyProbe, setAgyProbe] = useState<{
     version: string
     login: 'checking' | 'logged-in' | 'need-login' | 'unknown'
@@ -123,7 +154,7 @@ export function AgentSettings({
     setAgyProbe({ version: '', login: 'checking' })
     const unsub = window.cwb.onCliOutput((e) => {
       if (disposed) return
-      if (commandId !== undefined && e.commandId !== commandId) return
+      if (commandId === undefined || e.commandId !== commandId) return
       if (e.type === 'exit') {
         if (stage === 'version') {
           if (e.exitCode !== undefined && e.exitCode !== 0) {
@@ -172,7 +203,48 @@ export function AgentSettings({
       unsub()
       if (commandId !== undefined) window.cwb.killCliCommand(commandId)
     }
-  }, [isLocalScope, connectionId])
+  }, [isLocalScope, connectionId, agyProbeSeq])
+
+  const checkAgyUpdate = async (): Promise<void> => {
+    const remoteCid = !isLocalScope && connectionId !== undefined && connectionId !== '' ? connectionId : undefined
+    if (!isLocalScope && remoteCid === undefined) return
+    const gen = agyScopeGenRef.current
+    setAgyChecking(true)
+    setAgyUpdateError('')
+    try {
+      const info = await window.cwb.checkAgyUpdate(remoteCid)
+      if (agyScopeGenRef.current !== gen) return
+      setAgyUpdateInfo(info)
+    } catch (err) {
+      if (agyScopeGenRef.current !== gen) return
+      setAgyUpdateError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (agyScopeGenRef.current === gen) setAgyChecking(false)
+    }
+  }
+
+  const runAgyUpdate = async (): Promise<void> => {
+    const remoteCid = !isLocalScope && connectionId !== undefined && connectionId !== '' ? connectionId : undefined
+    if (!isLocalScope && remoteCid === undefined) return
+    const gen = agyScopeGenRef.current
+    setAgyUpdateError('')
+    setAgyUpdateStarting(true)
+    try {
+      const r = await window.cwb.runCliCommand('agy update', remoteCid)
+      if (agyScopeGenRef.current !== gen) {
+        void window.cwb.killCliCommand(r.commandId)
+        return
+      }
+      agyUpdateCmdRef.current = r.commandId
+      setAgyUpdateCmdId(r.commandId)
+      setAgyUpdateRunning(true)
+    } catch (err) {
+      if (agyScopeGenRef.current !== gen) return
+      setAgyUpdateError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (agyScopeGenRef.current === gen) setAgyUpdateStarting(false)
+    }
+  }
 
   const agyStatusText =
     agyProbe.login === 'checking'
@@ -633,6 +705,58 @@ export function AgentSettings({
             </div>
             <p className="hint-small">{t('settings.agentAgyIntro')}</p>
             <p className="kv">{agyStatusText}</p>
+            {agyProbe.version !== '' && (isLocalScope || (connectionId !== undefined && connectionId !== '')) && (
+              <div className="dialog-actions">
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={agyChecking}
+                  onClick={() => void checkAgyUpdate()}
+                >
+                  {agyChecking ? t('common.detecting') : t('settings.checkUpdate')}
+                </button>
+                {agyUpdateInfo !== null && !agyUpdateInfo.upToDate && (
+                  <button
+                    type="button"
+                    className="btn primary small"
+                    disabled={agyUpdateStarting || agyUpdateRunning}
+                    onClick={() => void runAgyUpdate()}
+                  >
+                    {agyUpdateStarting
+                      ? t('settings.starting')
+                      : agyUpdateRunning
+                        ? t('settings.updating')
+                        : t('settings.update')}
+                  </button>
+                )}
+              </div>
+            )}
+            {agyUpdateInfo !== null &&
+              (agyUpdateInfo.degraded === true ? (
+                <p className="muted">{t('settings.agentAgyDegraded')}</p>
+              ) : (
+                <p className="muted">
+                  {t('settings.cliVersionLine', {
+                    current: agyUpdateInfo.current,
+                    latest: agyUpdateInfo.latest,
+                    state: agyUpdateInfo.upToDate ? t('settings.cliUpToDate') : t('settings.cliUpdatable')
+                  })}
+                </p>
+              ))}
+            <CliOutputView
+              commandId={agyUpdateCmdId}
+              exitHint={t('settings.agentAgyUpdateExitHint')}
+              onExit={() => {
+                setAgyUpdateRunning(false)
+                setAgyUpdateInfo(null)
+                setAgyProbeSeq((n) => n + 1)
+              }}
+            />
+            {agyUpdateError !== '' && (
+              <p className="inline-error" role="alert">
+                {agyUpdateError}
+              </p>
+            )}
           </div>
           <div className="agent-info">
             <p className="form-subtitle">{t('settings.agentAgySetupTitle')}</p>

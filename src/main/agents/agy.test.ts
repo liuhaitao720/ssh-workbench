@@ -5,7 +5,10 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   agyAdapter,
+  agyManifestPlatform,
   buildAgyEnv,
+  checkAgyUpdate,
+  fetchLatestAgyVersion,
   isAgyCliToken,
   parseAgyUsageLine,
   parseAgyUsageOutput,
@@ -173,5 +176,45 @@ describe('agy 适配器', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('checkAgyUpdate：对比本机版本与官方 manifest，支持可更新 / 已是最新 / 查询降级', async () => {
+    expect(agyManifestPlatform('win32', 'x64')).toBe('windows_amd64')
+    expect(agyManifestPlatform('darwin', 'arm64')).toBe('darwin_arm64')
+    expect(agyManifestPlatform('linux', 'x64')).toBe('linux_amd64')
+
+    const okFetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ version: '1.5.27' })
+    })) as unknown as typeof fetch
+
+    expect(await fetchLatestAgyVersion('linux_amd64', okFetch)).toBe('1.5.27')
+    expect(
+      await checkAgyUpdate({
+        currentVersion: async () => '1.5.20',
+        fetchImpl: okFetch,
+        manifestPlatform: 'linux_amd64'
+      })
+    ).toEqual({ current: '1.5.20', latest: '1.5.27', upToDate: false })
+
+    expect(
+      await checkAgyUpdate({
+        currentVersion: async () => '1.5.27',
+        fetchImpl: okFetch,
+        manifestPlatform: 'linux_amd64'
+      })
+    ).toEqual({ current: '1.5.27', latest: '1.5.27', upToDate: true })
+
+    const failFetch = (async () => {
+      throw new Error('network error')
+    }) as unknown as typeof fetch
+    expect(
+      await checkAgyUpdate({
+        currentVersion: async () => '1.5.20',
+        fetchImpl: failFetch,
+        manifestPlatform: 'linux_amd64'
+      })
+    ).toEqual({ current: '1.5.20', latest: '', upToDate: false, degraded: true })
   })
 })

@@ -18,8 +18,10 @@ import { mungePath, listSessions, createRemoteSessionReader } from '../session-i
 import { createAppContext, registerIpcHandlers, type AppContext } from '../ipc'
 import {
   bashIcCommand,
+  buildRemoteAgyCommand,
   buildRemoteNativeInstallCommand,
   buildRemoteNpmInstallCommand,
+  checkAgyUpdateRemote,
   checkClaudeUpdateRemote,
   installClaudeCliRemote,
   installCodebuddyCliRemote,
@@ -117,6 +119,16 @@ function makeMockConnection(fixtureHome: string, opts: { online?: boolean; conne
       }
       if (isClaudeCmd) {
         return { code: 0, stdout: 'plugin command executed\n', stderr: '' }
+      }
+      const isAgyCmd = command.startsWith('bash -ic') && command.includes('agy')
+      if (isAgyCmd && command.includes('update')) {
+        return { code: 0, stdout: 'Antigravity CLI updated to 1.6.0\n', stderr: '' }
+      }
+      if (isAgyCmd && command.includes('--version')) {
+        return { code: 0, stdout: '1.5.20\n', stderr: '' }
+      }
+      if (command.startsWith('bash -ic') && command.includes('curl') && command.includes('manifests/linux_amd64.json')) {
+        return { code: 0, stdout: '{"version":"1.6.0"}\n', stderr: '' }
       }
       if (command.startsWith('sudo -S')) {
         return { code: 0, stdout: 'remote install ok\n', stderr: '' }
@@ -417,6 +429,57 @@ describe('S5 L2：runCliCommand 路由分派 + cli 输出回投（M10/6.5）', (
       invoke(IpcChannels.CliRun, 'claude plugin install "a;rm -rf /"', 'conn-1')
     ).rejects.toThrow(/元字符/)
     expect(mock.commands.filter((c) => c.includes('rm -rf'))).toHaveLength(0)
+  })
+
+  it("远端执行 'agy update'：经 bash -ic 补齐 PATH 并回投输出与 exit 事件；支持 CWB_REMOTE_AGY_BIN 覆盖", async () => {
+    const { commandId } = await invoke<{ commandId: string }>(
+      IpcChannels.CliRun,
+      'agy update',
+      'conn-1'
+    )
+    expect(mock.commands).toContain(buildRemoteAgyCommand('update'))
+    expect(buildRemoteAgyCommand('update')).toContain('$HOME/.local/bin')
+    await until(() =>
+      h.sent.some(
+        (e) =>
+          e.channel === IpcChannels.CliOutput &&
+          (e.payload as { commandId: string; type?: string }).commandId === commandId &&
+          (e.payload as { type?: string }).type === 'exit'
+      )
+    )
+    const outputs = h.sent
+      .filter((e) => e.channel === IpcChannels.CliOutput && (e.payload as { commandId: string }).commandId === commandId)
+      .map((e) => e.payload as { data?: string; type?: string; exitCode?: number })
+    expect(outputs.some((o) => o.data?.includes('Antigravity CLI updated to 1.6.0'))).toBe(true)
+    expect(outputs.find((o) => o.type === 'exit')?.exitCode).toBe(0)
+
+    const prevBin = process.env['CWB_REMOTE_AGY_BIN']
+    process.env['CWB_REMOTE_AGY_BIN'] = '/opt/agy/bin/agy'
+    try {
+      const custom = buildRemoteAgyCommand('update')
+      expect(custom).toContain('/opt/agy/bin/agy')
+      expect(custom).toMatch(/^bash -ic /)
+    } finally {
+      if (prevBin === undefined) delete process.env['CWB_REMOTE_AGY_BIN']
+      else process.env['CWB_REMOTE_AGY_BIN'] = prevBin
+    }
+  })
+
+  it('checkAgyUpdateRemote：current=远端 agy --version，latest=客户端直查或远端 curl 回退', async () => {
+    const okFetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ version: '1.5.27' })
+    })) as unknown as typeof fetch
+    const info = await checkAgyUpdateRemote(mock.conn, 'conn-1', okFetch)
+    expect(info).toEqual({ current: '1.5.20', latest: '1.5.27', upToDate: false })
+
+    // 客户端 fetch 失败 → 回退 VM 内 curl -fsSL
+    const failFetch = (async () => {
+      throw new Error('offline')
+    }) as unknown as typeof fetch
+    const fallback = await checkAgyUpdateRemote(mock.conn, 'conn-1', failFetch)
+    expect(fallback).toEqual({ current: '1.5.20', latest: '1.6.0', upToDate: false })
   })
 })
 

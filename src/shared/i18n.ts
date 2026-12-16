@@ -874,6 +874,8 @@ export const zh = {
   'settings.agentAgySetupTitle': '安装与登录',
   'settings.agentAgySetupHint': '本机安装：curl -fsSL https://antigravity.google/cli/install.sh | bash；首次在 CLI 内完成 Google 登录与工作区信任。远程任务需在 VM 上安装并登录 agy。',
   'settings.agentAgyModelHint': '模型用 /model 切换；可用模型 slug 见 agy models。',
+  'settings.agentAgyUpdateExitHint': '新启动的 Antigravity 任务将使用最新版本。',
+  'settings.agentAgyDegraded': '无法查询最新版本——可直接点击更新执行 agy update',
   'settings.agentSetDefault': '设为默认',
   'settings.agentIsDefault': '当前默认',
   'settings.agentLoginTitle': '登录状态',
@@ -1124,7 +1126,7 @@ export const zh = {
   'cli.errNotClaude': '命令必须以 claude 开头（实际首个词: {word}）',
   'cli.errMissingSub': '缺少子命令（claude 后须跟 plugin/update/upgrade/mcp）',
   'cli.errSubNotAllowed': '子命令不在白名单 {plugin, update, upgrade, mcp} 内: {word}',
-  'cli.errAgySubNotAllowed': 'agy 仅允许只读探测 --version / usage: {word}',
+  'cli.errAgySubNotAllowed': 'agy 仅允许 --version / usage / update 子命令: {word}',
   'cli.errMetachar': '命令含被禁止的元字符（& | > < % ^ " 反引号 或换行）: {word}',
 
   // ── main 侧：marketplace 安装目标校验 ──────────────────────
@@ -2280,6 +2282,8 @@ export const en: Record<MessageKey, string> = {
   'settings.agentAgySetupTitle': 'Install and sign in',
   'settings.agentAgySetupHint': 'Install locally: curl -fsSL https://antigravity.google/cli/install.sh | bash; complete Google sign-in and workspace trust in the CLI on first launch. Remote tasks require agy installed and signed in on the VM.',
   'settings.agentAgyModelHint': 'Switch models with /model; see agy models for available slugs.',
+  'settings.agentAgyUpdateExitHint': 'New Antigravity tasks will use the latest version.',
+  'settings.agentAgyDegraded': 'Cannot query the latest version — you can click Update to run agy update directly',
   'settings.agentSetDefault': 'Set as default',
   'settings.agentIsDefault': 'Current default',
   'settings.agentLoginTitle': 'Sign-in',
@@ -2528,7 +2532,7 @@ export const en: Record<MessageKey, string> = {
   'cli.errNotClaude': 'Command must start with claude (first word: {word})',
   'cli.errMissingSub': 'Missing subcommand (claude must be followed by plugin/update/upgrade/mcp)',
   'cli.errSubNotAllowed': 'Subcommand is not in the whitelist {plugin, update, upgrade, mcp}: {word}',
-  'cli.errAgySubNotAllowed': 'agy only allows read-only probes --version / usage: {word}',
+  'cli.errAgySubNotAllowed': 'agy only allows --version / usage / update subcommands: {word}',
   'cli.errMetachar':
     'Command contains a forbidden metacharacter (& | > < % ^ " backtick or newline): {word}',
 

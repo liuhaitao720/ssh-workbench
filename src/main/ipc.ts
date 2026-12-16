@@ -80,6 +80,7 @@ import { checkClaudeUpdate, fetchClaudeChangelog, getClaudeVersionInfo, installC
 import { AppUpdater } from './app-updater'
 import {
   CliRunner,
+  checkAgyUpdateRemote,
   checkClaudeUpdateRemote,
   installClaudeCliRemote,
   installCodebuddyCliRemote,
@@ -143,7 +144,7 @@ import {
   sumClaudeUsageDetail
 } from './claude-usage'
 import { getAdapter } from './agents/registry'
-import { fetchAgyUsage, resolveAgyConversationId, sessionFileForAgy } from './agents/agy'
+import { checkAgyUpdate, fetchAgyUsage, resolveAgyConversationId, sessionFileForAgy } from './agents/agy'
 import { fetchClaudePlanUsage } from './claude-plan-usage'
 import { fetchCodeBuddyCredits } from './codebuddy-credits'
 import { codebuddyProjectDirName } from './agents/codebuddy'
@@ -3877,6 +3878,11 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
     const c = asCid(cid)
     if (c !== undefined) return checkClaudeUpdateRemote(ctx.connection, c)
     return checkClaudeUpdate()
+  })
+  ipcMain.handle(IpcChannels.AgyUpdateCheck, async (_e, cid: unknown) => {
+    const c = asCid(cid)
+    if (c !== undefined) return checkAgyUpdateRemote(ctx.connection, c)
+    return checkAgyUpdate()
   })
   ipcMain.handle(IpcChannels.InstallCli, async (_e, cid: unknown, method: 'native' | 'npm') => {
     const c = asCid(cid)

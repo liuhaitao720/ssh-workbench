@@ -39,6 +39,15 @@ vi.mock('../agents/codebuddy', async (importOriginal) => {
   return { ...actual, resolveCodebuddyCommand: vi.fn(async () => '/usr/local/bin/codebuddy') }
 })
 
+vi.mock('../agents/agy', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../agents/agy')>()
+  return {
+    ...actual,
+    resolveAgyCommand: vi.fn(async () => '/home/user/.local/bin/agy'),
+    resetAgyCommandCache: vi.fn()
+  }
+})
+
 vi.mock('../pty-manager', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../pty-manager')>()
   return {
@@ -49,12 +58,14 @@ vi.mock('../pty-manager', async (importOriginal) => {
 })
 
 import {
+  AGY_SUBCOMMAND_WHITELIST,
   CliRunner,
   CLI_SUBCOMMAND_WHITELIST,
   tokenizeCommand,
   validateClaudeCommand,
   runCodebuddyAccountCommand
 } from '../cli-runner'
+import { resetAgyCommandCache, resolveAgyCommand } from '../agents/agy'
 import { buildClaudeEnv, resolveClaudeCommand } from '../pty-manager'
 import type { CliOutputEvent } from '../../shared/types'
 
@@ -103,16 +114,23 @@ describe('validateClaudeCommand（注入语料）', () => {
     ])
   })
 
-  it('agy 只读探测缝：仅 --version / usage，其余子命令与元字符一律拒绝', () => {
+  it('agy 受控白名单：仅 --version / usage / update，多余参数、其余子命令与元字符一律拒绝', () => {
     expect(validateClaudeCommand('agy --version')).toEqual(['agy', '--version'])
     expect(validateClaudeCommand('agy usage')).toEqual(['agy', 'usage'])
+    expect(validateClaudeCommand('agy update')).toEqual(['agy', 'update'])
     expect(validateClaudeCommand('C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy.exe --version')).toEqual([
       'C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy.exe',
       '--version'
     ])
-    expect(() => validateClaudeCommand('agy plugin list')).toThrow(/只读探测/)
+    expect(validateClaudeCommand('C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy.exe update')).toEqual([
+      'C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy.exe',
+      'update'
+    ])
+    expect(() => validateClaudeCommand('agy update --force')).toThrow(/仅允许/)
+    expect(() => validateClaudeCommand('agy plugin list')).toThrow(/仅允许/)
     expect(() => validateClaudeCommand('agy --version && calc')).toThrow(/元字符/)
-    expect(() => validateClaudeCommand('agy')).toThrow(/只读探测/)
+    expect(() => validateClaudeCommand('agy')).toThrow(/仅允许/)
+    expect([...AGY_SUBCOMMAND_WHITELIST].sort()).toEqual(['--version', 'update', 'usage'])
   })
 
   it('元字符注入拒绝（& | > < % ^ 反引号 换行），含引号剥离后的残留', () => {
@@ -152,6 +170,8 @@ describe('CliRunner（假 PTY 缝）', () => {
 
   beforeEach(() => {
     vi.mocked(resolveClaudeCommand).mockClear()
+    vi.mocked(resolveAgyCommand).mockClear()
+    vi.mocked(resetAgyCommandCache).mockClear()
     fakePtyModule.spawn.mockClear()
     fakePtyModule.spawns.length = 0
     outputs = []
@@ -221,6 +241,30 @@ describe('CliRunner（假 PTY 缝）', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('run agy update：本机解析 agy 二进制并执行 update，退出后复位路径缓存', async () => {
+    const { commandId } = await runner.run('agy update')
+    expect(resolveAgyCommand).toHaveBeenCalledTimes(1)
+    expect(fakePtyModule.spawns).toEqual([
+      IS_WIN
+        ? {
+            file: 'cmd.exe',
+            args: ['/c', 'chcp 65001>nul&&/home/user/.local/bin/agy', 'update'],
+            options: expect.objectContaining({ env: buildClaudeEnv() })
+          }
+        : {
+            file: '/home/user/.local/bin/agy',
+            args: ['update'],
+            options: expect.objectContaining({ env: buildClaudeEnv() })
+          }
+    ])
+    const pty = fakePtyModule.spawn.mock.results[0]?.value
+    pty?.onDataCbs[0]?.('Updated to 1.6.0\n')
+    pty?.onExitCbs[0]?.({ exitCode: 0 })
+    expect(outputs).toEqual([{ commandId, data: 'Updated to 1.6.0\n' }])
+    expect(exits).toEqual([{ commandId, exitCode: 0 }])
+    expect(resetAgyCommandCache).toHaveBeenCalledTimes(1)
   })
 
   it('runCodebuddyAccountCommand：一次性启动 codebuddy /login 或 /logout（固定参数，不写任务终端）', async () => {
