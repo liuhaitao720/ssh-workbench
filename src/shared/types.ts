@@ -1278,8 +1278,31 @@ export interface GitRepoStatus {
 }
 
 
-export type GitMergeMode = 'default' | 'ff-only' | 'no-ff'
+export type GitMergeMode = 'default' | 'ff-only' | 'no-ff' | 'squash'
 export type GitPullMode = 'default' | 'rebase' | 'ff-only'
+export type GitPushForceMode = 'none' | 'with-lease' | 'force'
+export type GitPushTagsMode = 'none' | 'follow' | 'all'
+
+export interface GitPushPreviewCommit {
+  hash: string
+  short: string
+  author: string
+  date: string
+  subject: string
+}
+
+export interface GitPushPreviewResult {
+  remote: string
+  localBranch: string
+  remoteBranch: string
+  isNewBranch: boolean
+  hasUpstream: boolean
+  upstream?: string
+  ahead: number
+  behind: number
+  commits: GitPushPreviewCommit[]
+  truncated: boolean
+}
 
 /** Git 动作统一载荷（gitAction IPC；危险模式（-D/-f/push/drop/remove）确认窗在 renderer） */
 export type GitActionPayload =
@@ -1287,8 +1310,20 @@ export type GitActionPayload =
   | { op: 'switchTrack'; local: string; remoteRef: string }
   | { op: 'createBranch'; name: string; base?: string }
   | { op: 'merge'; branch: string; mode: GitMergeMode }
-  | { op: 'pull'; mode: GitPullMode }
-  | { op: 'push'; force?: boolean; remote?: string; branch?: string; setUpstream?: boolean }
+  | { op: 'pull'; mode: GitPullMode; remote?: string; branch?: string }
+  | {
+      op: 'push'
+      force?: boolean
+      forceMode?: GitPushForceMode
+      remote?: string
+      branch?: string
+      localBranch?: string
+      remoteBranch?: string
+      upToCommit?: string
+      setUpstream?: boolean
+      tags?: GitPushTagsMode
+      noVerify?: boolean
+    }
   | { op: 'deleteBranch'; branch: string; force?: boolean }
   | { op: 'cherryPick'; hash: string }
   | { op: 'stashPush'; message?: string }
@@ -1609,7 +1644,7 @@ export interface CWBApi {
     hash: string,
     repoDir?: string
   ): Promise<
-    | { ok: true; message: string; author: string; date: string; files: GitCommitFileInfo[] }
+    | { ok: true; message: string; author: string; date: string; files: GitCommitFileInfo[]; branches?: string[] }
     | { ok: false; error: string }
   >
   /** 单文件在某提交的 diff（DiffFileDetail——审查视图同款渲染） */
@@ -1619,7 +1654,20 @@ export interface CWBApi {
     path: string,
     repoDir?: string
   ): Promise<{ ok: true; detail: DiffFileDetail } | { ok: false; error: string }>
+  /** 推送前预览：待推 commits、ahead/behind、是否新建远程分支 */
+  gitPushPreview(
+    projectId: string,
+    opts: { localBranch: string; remote: string; remoteBranch: string; limit?: number },
+    repoDir?: string
+  ): Promise<{ ok: true; preview: GitPushPreviewResult } | { ok: false; error: string }>
   gitAction(projectId: string, action: GitActionPayload, repoDir?: string): Promise<{ ok: boolean; error?: string }>
+  /** v3 可移植 Git 工作台单通道调用（兼容 LaiCode git_workbench_invoke） */
+  gitWorkbenchInvoke(
+    projectId: string,
+    op: string,
+    params?: unknown,
+    repoDir?: string
+  ): Promise<{ ok: boolean; data?: unknown; error?: string }>
   /**
    * v2.2.5（用户需求 2026-11-23）：**用当前表单参数探测模型**（新增 provider 不必先
    * 保存）——draft 字段与 ProviderConfig 同口径；scopeCid 给定时经 VM 探测（远程作用域）。

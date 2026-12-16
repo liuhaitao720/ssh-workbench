@@ -17,7 +17,7 @@ import { focusActiveTerminal } from './TerminalPanel'
  * - Tab 两栏与工具栏轮转；Esc 关闭审查（回上一个任务终端）。
  * hunk 游标为组件本地态（切文件重置为 0）。
  */
-export function DiffReview() {
+export function DiffReview({ onRequestPush }: { onRequestPush?: () => void } = {}) {
   const t = useI18n()
   const reviewState = useAppStore((s) => s.reviewState)
   const projects = useAppStore((s) => s.projects)
@@ -213,7 +213,11 @@ export function DiffReview() {
     setCommitMsg('')
     setAmend(false)
     if (andPush) {
-      await runDiffGit({ op: 'push' }, t('git.actionOk'))
+      if (onRequestPush !== undefined) {
+        onRequestPush()
+      } else {
+        await runDiffGit({ op: 'push' }, t('git.actionOk'))
+      }
     }
   }
 

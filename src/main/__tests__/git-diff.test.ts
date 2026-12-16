@@ -117,7 +117,7 @@ describe('纯函数解析', () => {
     const cmd = gitCommand('/home/u/my dir', ['diff', 'HEAD'])
     // 外层 posixQuote 会转义内层全部单引号：'\'' 序列
     expect(cmd).toBe(
-      `bash -ic 'git -C '\\''/home/u/my dir'\\'' --no-pager '\\''diff'\\'' '\\''HEAD'\\'''`
+      `bash -ic 'git -C '\\''/home/u/my dir'\\'' -c core.quotepath=false --no-pager '\\''diff'\\'' '\\''HEAD'\\'''`
     )
   })
 })

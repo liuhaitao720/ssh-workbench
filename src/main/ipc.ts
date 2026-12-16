@@ -39,6 +39,13 @@ import type {
 } from '../shared/types'
 import { diffDetailOf, getDiffFile, getDiffList, localGitRunner, remoteGitRunner, type GitRunner } from './git-diff'
 import {
+  createLocalWorkbenchRunner,
+  createRemoteWorkbenchRunner,
+  invokeGitWorkbench,
+  type WorkbenchGitRunner
+} from './git-workbench'
+import type { GitWorkbenchOp } from '../shared/git-workbench'
+import {
   cherryPickArgs,
   commitArgs,
   createBranchArgs,
@@ -50,6 +57,7 @@ import {
   gitCommitDetail,
   gitCurrentBranch,
   gitLog,
+  gitPushPreview,
   gitRepoStatus,
   commitFileDiffArgs,
   isSafeGitPath,
@@ -2516,6 +2524,37 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     }
   })
 
+  ipcMain.handle(IpcChannels.GitPushPreview, async (_e, projectId: unknown, opts: unknown, repoDir?: unknown) => {
+    const g = typeof projectId === 'string' ? await gitRunnerFor(projectId, repoDir) : null
+    if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
+    if (typeof opts !== 'object' || opts === null) return { ok: false, error: 'git: invalid push-preview opts' }
+    const o = opts as { localBranch?: unknown; remote?: unknown; remoteBranch?: unknown; limit?: unknown }
+    if (
+      typeof o.localBranch !== 'string' ||
+      !isSafeRef(o.localBranch) ||
+      typeof o.remote !== 'string' ||
+      !isSafeRef(o.remote) ||
+      typeof o.remoteBranch !== 'string' ||
+      !isSafeRef(o.remoteBranch)
+    ) {
+      return { ok: false, error: 'git: invalid push-preview refs' }
+    }
+    const limit = typeof o.limit === 'number' && Number.isInteger(o.limit) && o.limit >= 1 && o.limit <= 500 ? o.limit : 100
+    try {
+      return {
+        ok: true,
+        preview: await gitPushPreview(g.runner, {
+          localBranch: o.localBranch,
+          remote: o.remote,
+          remoteBranch: o.remoteBranch,
+          limit
+        })
+      }
+    } catch (err) {
+      return gitErr(err)
+    }
+  })
+
   /** 动作统一分发：逐 op 白名单校验（ref/hash/名称/URL）→ args → 执行 */
   ipcMain.handle(IpcChannels.GitAction, async (_e, projectId: unknown, action: unknown, repoDir?: unknown) => {
     const g = typeof projectId === 'string' ? await gitRunnerFor(projectId, repoDir) : null
@@ -2535,25 +2574,48 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
           args = createBranchArgs(a.name, a.base)
         }
         break
-      case 'merge':
-        if (isSafeRef(a.branch)) args = mergeArgs(a.branch, a.mode)
+      case 'merge': {
+        const validMerge =
+          a.mode === 'default' || a.mode === 'ff-only' || a.mode === 'no-ff' || a.mode === 'squash'
+        if (validMerge && isSafeRef(a.branch)) args = mergeArgs(a.branch, a.mode)
         break
+      }
       case 'pull':
-        args = pullArgs(a.mode)
-        break
-      case 'push':
         if (
           (a.remote === undefined || isSafeRef(a.remote)) &&
           (a.branch === undefined || isSafeRef(a.branch))
         ) {
+          args = pullArgs(a.mode, a.remote, a.branch)
+        }
+        break
+      case 'push': {
+        const validForce =
+          a.forceMode === undefined || a.forceMode === 'none' || a.forceMode === 'with-lease' || a.forceMode === 'force'
+        const validTags = a.tags === undefined || a.tags === 'none' || a.tags === 'follow' || a.tags === 'all'
+        if (
+          validForce &&
+          validTags &&
+          (a.remote === undefined || isSafeRef(a.remote)) &&
+          (a.branch === undefined || isSafeRef(a.branch)) &&
+          (a.localBranch === undefined || isSafeRef(a.localBranch)) &&
+          (a.remoteBranch === undefined || isSafeRef(a.remoteBranch)) &&
+          (a.upToCommit === undefined || isSafeHash(a.upToCommit))
+        ) {
           args = pushArgs({
             force: a.force === true,
+            forceMode: a.forceMode,
             remote: a.remote,
             branch: a.branch,
-            setUpstream: a.setUpstream === true
+            localBranch: a.localBranch,
+            remoteBranch: a.remoteBranch,
+            upToCommit: a.upToCommit,
+            setUpstream: a.setUpstream === true,
+            tags: a.tags,
+            noVerify: a.noVerify === true
           })
         }
         break
+      }
       case 'deleteBranch':
         if (isSafeRef(a.branch)) args = deleteBranchArgs(a.branch, a.force === true)
         break
@@ -2630,6 +2692,110 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
       return gitErr(err)
     }
   })
+
+  const workbenchRunnerFor = async (
+    projectId: string,
+    repoDir?: unknown
+  ): Promise<WorkbenchGitRunner | null> => {
+    const project = projects.get(projectId)
+    if (project === undefined) return null
+    const mirrorDir = activeMirrorDirOf(project)
+    if (mirrorDir !== undefined) {
+      let targetDir = mirrorDir
+      if (typeof repoDir === 'string' && repoDir.trim() !== '') {
+        const trimmed = repoDir.trim()
+        if (!isWithinProjectDir(mirrorDir, trimmed)) return null
+        targetDir = trimmed
+      }
+      return createLocalWorkbenchRunner(targetDir, await mirrorGitEnvOf(project))
+    }
+    let targetDir = project.dir
+    if (typeof repoDir === 'string' && repoDir.trim() !== '') {
+      const trimmed = repoDir.trim()
+      if (!isWithinProjectDir(project.dir, trimmed)) return null
+      targetDir = trimmed
+    } else if (project.isGit !== true) {
+      return null
+    }
+    return project.connectionId !== undefined && project.connectionId !== ''
+      ? createRemoteWorkbenchRunner(targetDir, (cmd) => ctx.connection.exec(project.connectionId!, cmd))
+      : createLocalWorkbenchRunner(targetDir)
+  }
+
+  const completeWithDefaultProvider = async (prompt: string): Promise<string> => {
+    const provider = ctx.providers.getDefault() ?? ctx.providers.list()[0]
+    if (provider === undefined || provider.baseUrl.trim() === '' || provider.apiKey.trim() === '') {
+      throw new Error('no provider configured')
+    }
+    const base = provider.baseUrl.replace(/\/+$/, '')
+    const model =
+      provider.slotModels?.haiku ??
+      provider.defaultModel ??
+      provider.models[0] ??
+      (provider.format === 'anthropic' ? 'claude-3-5-haiku-latest' : 'gpt-4o-mini')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 15_000)
+    try {
+      if (provider.format === 'openai') {
+        const url = base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`
+        const res = await fetch(url, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${provider.apiKey}`
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 256,
+            temperature: 0.2,
+            messages: [{ role: 'user', content: prompt }]
+          })
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
+        return json.choices?.[0]?.message?.content ?? ''
+      }
+      const url = base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
+      const authHeaders: Record<string, string> =
+        provider.apiKeyType === 'api_key'
+          ? { 'x-api-key': provider.apiKey }
+          : { authorization: `Bearer ${provider.apiKey}` }
+      const res = await fetch(url, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'content-type': 'application/json',
+          'anthropic-version': '2023-06-01',
+          ...authHeaders
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 256,
+          messages: [{ role: 'user', content: prompt }]
+        })
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const json = (await res.json()) as { content?: Array<{ type?: string; text?: string }> }
+      return json.content?.find((c) => c.type === 'text')?.text ?? ''
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  ipcMain.handle(
+    IpcChannels.GitWorkbenchInvoke,
+    async (_e, projectId: unknown, op: unknown, params?: unknown, repoDir?: unknown) => {
+      if (typeof projectId !== 'string' || typeof op !== 'string') {
+        return { ok: false, error: 'git-workbench: invalid invoke args' }
+      }
+      const runner = await workbenchRunnerFor(projectId, repoDir)
+      if (runner === null) return { ok: false, error: 'git-workbench: project not found or not a git repo' }
+      return await invokeGitWorkbench(runner, op as GitWorkbenchOp, params, {
+        completePrompt: completeWithDefaultProvider
+      })
+    }
+  )
 
   // v2.2.6 剪贴板桥（用户实测终端粘贴全灭的根治）：main 进程 Electron clipboard——
   // 无 renderer navigator.clipboard 的权限/瞬时手势/焦点约束，也不受沙箱 preload

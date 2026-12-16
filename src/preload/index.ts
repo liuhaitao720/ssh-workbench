@@ -332,8 +332,12 @@ const api: CWBApi = {
     ipcRenderer.invoke(IpcChannels.GitCommitDetail, projectId, hash, repoDir),
   gitCommitFileDiff: (projectId, hash, path, repoDir) =>
     ipcRenderer.invoke(IpcChannels.GitCommitFileDiff, projectId, hash, path, repoDir),
+  gitPushPreview: (projectId, opts, repoDir) =>
+    ipcRenderer.invoke(IpcChannels.GitPushPreview, projectId, opts, repoDir),
   gitAction: (projectId, action, repoDir) =>
     ipcRenderer.invoke(IpcChannels.GitAction, projectId, action, repoDir),
+  gitWorkbenchInvoke: (projectId, op, params, repoDir) =>
+    ipcRenderer.invoke(IpcChannels.GitWorkbenchInvoke, projectId, op, params, repoDir),
   /**
    * v2.2.6（用户实测右键+Ctrl+V 粘贴双双失效）：剪贴板经 main 进程 Electron
    * clipboard（IPC）——renderer 的 navigator.clipboard 受权限/瞬时手势/焦点约束

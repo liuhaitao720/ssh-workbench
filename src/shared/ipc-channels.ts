@@ -113,7 +113,9 @@ const HANDLE = {
   GitLog: 'cwb:git:log',
   GitCommitDetail: 'cwb:git:commit',
   GitCommitFileDiff: 'cwb:git:commit-file-diff',
+  GitPushPreview: 'cwb:git:push-preview',
   GitAction: 'cwb:git:action',
+  GitWorkbenchInvoke: 'cwb:git:workbench-invoke',
   GitListRepos: 'cwb:git:repos',
   /** v2.2.6 剪贴板（main 进程 Electron clipboard——沙箱 preload 无此 API，renderer 的 navigator.clipboard 受权限/手势/焦点约束） */
   ClipboardRead: 'cwb:clipboard:read',

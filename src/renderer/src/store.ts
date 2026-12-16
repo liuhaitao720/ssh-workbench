@@ -892,6 +892,10 @@ interface AppState {
   /** v2.2.5 Git 管理面板（虚拟 tab 单槽：projectId 绑定项目；数据在组件内自取） */
   gitPanel: { projectId: string } | null
   gitActive: boolean
+  /** v3：Git 与当前 AI 终端左右分屏协同开关（打开时若存在活跃任务默认开启） */
+  gitSplit: boolean
+  toggleGitSplit: () => void
+  setGitSplit: (open: boolean) => void
   /** 审查视图是否处于前台（false=终端可见；tab 切换经 setActive 隐式落 false） */
   reviewActive: boolean
   /** 任务结束审查提示（main ReviewHint 推送；toast 消费，点开或超时清除） */
@@ -1441,13 +1445,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   // ── v2.2.5 Git 管理（虚拟 tab 单槽——数据加载在 GitPanel 组件内）──────
   openGitPanel: (projectId) => {
-    set({
+    set((s) => ({
       gitPanel: { projectId },
       gitActive: true,
+      gitSplit: s.activeTaskId !== null,
       reviewActive: false,
       sshActive: false,
       activeTermLocalId: null
-    })
+    }))
   },
 
   activateGit: () => {
@@ -1457,7 +1462,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   closeGitPanel: () => {
-    set({ gitPanel: null, gitActive: false })
+    set({ gitPanel: null, gitActive: false, gitSplit: false, reviewState: null, reviewActive: false })
+  },
+
+  toggleGitSplit: () => {
+    set((s) => ({ gitSplit: !s.gitSplit }))
+  },
+
+  setGitSplit: (open) => {
+    set({ gitSplit: open })
   },
 
   // ── v2.0.2 git diff 审查（主区审查模式）─────────────────────────────
@@ -2396,6 +2409,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   gitPanel: null,
   reviewActive: false,
   gitActive: false,
+  gitSplit: false,
   reviewHint: null,
   answerPendings: [],
   answerStates: {},

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type {
   DiffFileDetail,
   GitActionPayload,
@@ -9,7 +9,9 @@ import type {
 } from '../../../shared/types'
 import { activeMirrorDirOf, useAppStore } from '../store'
 import { useI18n } from '../i18n'
+import { CwbGitWorkbench } from './CwbGitWorkbench'
 import { DiffReview } from './DiffReview'
+import { GitMergeDialog, GitPullDialog, GitPushDialog, type GitSyncBridge } from '../git-workbench'
 import { SidebarMenu } from './SidebarMenu'
 
 /**
@@ -174,15 +176,21 @@ export function GitFrame() {
   const gitPanel = useAppStore((s) => s.gitPanel)
   const openReview = useAppStore((s) => s.openReview)
   const openGitPanel = useAppStore((s) => s.openGitPanel)
+  const closeGitPanel = useAppStore((s) => s.closeGitPanel)
   const activateReview = useAppStore((s) => s.activateReview)
   const activateGit = useAppStore((s) => s.activateGit)
   const refreshReview = useAppStore((s) => s.refreshReview)
+  const gitSplit = useAppStore((s) => s.gitSplit)
+  const toggleGitSplit = useAppStore((s) => s.toggleGitSplit)
+  const activeTaskId = useAppStore((s) => s.activeTaskId)
   const mirrorStatusMap = useAppStore((s) => s.mirrorStatusMap)
 
   const projectId = gitPanel?.projectId ?? reviewState?.projectId ?? null
   const project = projectId !== null ? projects.find((p) => p.id === projectId) : undefined
   const activeMirrorDir = activeMirrorDirOf(connections, project)
-  const mode: 'worktree' | 'history' = reviewActive ? 'worktree' : 'history'
+  // 默认进入「AI 协同」常用态（若从 ReviewHint 直接打开审查视图则保持 worktree）
+  const [aiMode, setAiMode] = useState(() => !reviewActive)
+  const mode: 'workbench' | 'worktree' | 'history' = aiMode ? 'workbench' : reviewActive ? 'worktree' : 'history'
 
   /** 多仓库项目（如非 git 容器目录）下的子仓库清单与当前选中仓库 */
   const [repos, setRepos] = useState<GitRepoEntry[]>([])
@@ -278,6 +286,18 @@ export function GitFrame() {
     if (projectId !== null && selectedRepoDir !== null) loadStatus(projectId, repoArg)
   }, [projectId, selectedRepoDir, repoArg, loadStatus])
 
+  useEffect(() => {
+    if (projectId === null || !hasRepo || dialog !== null) return
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setDialog({ kind: 'push' })
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [projectId, hasRepo, dialog])
+
   /** 统一动作入口：执行 → 提示 → 状态/审查/日志全刷新 */
   const runAction = useCallback(
     async (action: GitActionPayload): Promise<boolean> => {
@@ -316,6 +336,39 @@ export function GitFrame() {
     }
   }, [notice])
 
+  const syncBridge = useMemo<GitSyncBridge | null>(() => {
+    if (projectId === null) return null
+    const act = (action: GitActionPayload, rDir?: string) =>
+      rDir !== undefined ? window.cwb.gitAction(projectId, action, rDir) : window.cwb.gitAction(projectId, action)
+    return {
+      getRepoStatus: (rDir) =>
+        rDir !== undefined ? window.cwb.gitStatus(projectId, rDir) : window.cwb.gitStatus(projectId),
+      getPushPreview: (opts, rDir) =>
+        rDir !== undefined
+          ? window.cwb.gitPushPreview(projectId, opts, rDir)
+          : window.cwb.gitPushPreview(projectId, opts),
+      getCommitDetail: async (hash, rDir) => {
+        const r =
+          rDir !== undefined
+            ? await window.cwb.gitCommitDetail(projectId, hash, rDir)
+            : await window.cwb.gitCommitDetail(projectId, hash)
+        return r.ok
+          ? { ok: true, detail: { message: r.message, author: r.author, date: r.date, files: r.files } }
+          : { ok: false, error: r.error }
+      },
+      getCommitFileDiff: (hash, path, rDir) =>
+        rDir !== undefined
+          ? window.cwb.gitCommitFileDiff(projectId, hash, path, rDir)
+          : window.cwb.gitCommitFileDiff(projectId, hash, path),
+      fetch: (prune, rDir) => act({ op: 'fetch', prune }, rDir),
+      push: (opts, rDir) => act({ op: 'push', ...opts }, rDir),
+      pull: (opts, rDir) => act({ op: 'pull', ...opts }, rDir),
+      merge: (opts, rDir) => act({ op: 'merge', ...opts }, rDir),
+      copyText: (text) => window.cwb.clipboardWriteText(text),
+      t: (key, vars) => t(key as Parameters<typeof t>[0], vars)
+    }
+  }, [projectId, t])
+
   const cur = status?.current ?? ''
   const curBranch = status?.branches.find((b) => b.name === cur)
   /** 远程分支名 → 本地同名（检出远程=建跟踪分支） */
@@ -323,8 +376,15 @@ export function GitFrame() {
 
   if (projectId === null || project === undefined) return null
 
-  const switchMode = (m: 'worktree' | 'history'): void => {
+  const switchMode = (m: 'workbench' | 'worktree' | 'history'): void => {
     if (selectedRepoDir === null) return
+    if (m === 'workbench') {
+      setAiMode(true)
+      if (gitPanel !== null && gitPanel.projectId === projectId) activateGit()
+      else openGitPanel(projectId)
+      return
+    }
+    setAiMode(false)
     if (m === 'worktree') {
       if (reviewState !== null && reviewState.projectId === projectId && reviewState.cwd === selectedRepoDir) {
         activateReview()
@@ -385,6 +445,17 @@ export function GitFrame() {
           <button
             type="button"
             role="tab"
+            aria-selected={mode === 'workbench'}
+            className={mode === 'workbench' ? 'git-mode-btn on' : 'git-mode-btn'}
+            data-testid="git-mode-workbench"
+            disabled={!hasRepo}
+            onClick={() => switchMode('workbench')}
+          >
+            ✦ AI 协同
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={mode === 'worktree'}
             className={mode === 'worktree' ? 'git-mode-btn on' : 'git-mode-btn'}
             data-testid="git-mode-worktree"
@@ -408,8 +479,22 @@ export function GitFrame() {
             {t('git.mode.history')}
           </button>
         </div>
-        <span className="git-branch-cur" title={cur}>
-          {cur !== '' && `⑂ ${cur}`}
+        <span className="git-branch-cur" title={cur !== '' ? `点击复制分支名：${cur}` : ''}>
+          {cur !== '' && (
+            <button
+              type="button"
+              className="btn-link mono"
+              style={{ color: 'inherit', font: 'inherit', padding: 0, cursor: 'pointer' }}
+              data-testid="git-copy-cur-branch"
+              title={`复制分支名：${cur}`}
+              onClick={() => {
+                void window.cwb.clipboardWriteText(cur).catch(() => {})
+                setNotice(`已复制分支名：${cur}`)
+              }}
+            >
+              ⑂ {cur} ⧉
+            </button>
+          )}
           {curBranch?.ahead !== undefined && curBranch.ahead > 0 && <span className="badge ahead">↑{curBranch.ahead}</span>}
           {curBranch?.behind !== undefined && curBranch.behind > 0 && <span className="badge behind">↓{curBranch.behind}</span>}
         </span>
@@ -466,7 +551,28 @@ export function GitFrame() {
           title={t('git.pushTitle')}
           onClick={() => setDialog({ kind: 'push' })}
         >
-          ⇪ {t('git.pushBtn')}
+          ⇪ {t('git.pushBtn')}{(curBranch?.ahead ?? 0) > 0 ? ` ↑${curBranch!.ahead}` : ''}
+        </button>
+        {activeTaskId !== null && (
+          <button
+            type="button"
+            className="btn small"
+            data-testid="git-toggle-split"
+            title={gitSplit ? '全屏展开 Git 面板' : '与当前 AI 终端左右分屏'}
+            onClick={toggleGitSplit}
+          >
+            {gitSplit ? '⤢ 全屏' : '◧ 分屏'}
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn small"
+          data-testid="git-close-btn"
+          title="关闭 Git 面板"
+          aria-label="关闭 Git 面板"
+          onClick={closeGitPanel}
+        >
+          ×
         </button>
       </div>
       {/* 模式 L 镜像拓扑横幅：直显本地镜像 ↔ 远端检出分支与异分支预警 */}
@@ -498,8 +604,14 @@ export function GitFrame() {
           <p className="inline-error git-status-err" role="alert">{reposError}</p>
         ) : !hasRepo ? (
           <p className="git-hint" data-testid="git-no-repos">{t('git.noReposInDir')}</p>
+        ) : mode === 'workbench' ? (
+          <CwbGitWorkbench
+            projectId={projectId}
+            {...(repoArg !== undefined ? { repoArg } : {})}
+            onRequestPush={() => setDialog({ kind: 'push' })}
+          />
         ) : mode === 'worktree' ? (
-          <DiffReview />
+          <DiffReview onRequestPush={() => setDialog({ kind: 'push' })} />
         ) : (
           <GitHistory projectId={projectId} repoArg={repoArg} status={status} statusError={statusError} busy={busy} runAction={runAction} openDialog={setDialog} localOf={localOf} onOpenWorktree={() => switchMode('worktree')} />
         )}
@@ -519,7 +631,62 @@ export function GitFrame() {
         <span style={{ flex: 1 }} />
         <span className="mono git-status-keys">Ctrl+Enter {t('git.v2.commit')} · Esc</span>
       </div>
-      {dialog !== null && (
+      {dialog !== null && dialog.kind === 'push' && project !== undefined && selectedRepoDir !== null && syncBridge !== null && (
+        <GitPushDialog
+          bridge={syncBridge}
+          projectDir={project.dir}
+          repos={repos}
+          initialRepoDir={selectedRepoDir}
+          initialStatus={status}
+          {...(dialog.branch !== undefined ? { initialBranch: dialog.branch } : {})}
+          {...(hasMirror ? { hasMirror: true } : {})}
+          close={() => setDialog(null)}
+          onOpenRemotes={() => setDialog({ kind: 'remotes' })}
+          onAfterPush={(summary) => {
+            setNotice(summary ?? t('git.actionOk'))
+            loadStatus(projectId, repoArg)
+            if (mode === 'worktree') void refreshReview()
+            window.dispatchEvent(new CustomEvent('cwb-git-refresh'))
+          }}
+        />
+      )}
+      {dialog !== null && dialog.kind === 'pull' && project !== undefined && selectedRepoDir !== null && syncBridge !== null && (
+        <GitPullDialog
+          bridge={syncBridge}
+          projectDir={project.dir}
+          repos={repos}
+          initialRepoDir={selectedRepoDir}
+          initialStatus={status}
+          {...(dialog.branch !== undefined ? { initialBranch: dialog.branch } : {})}
+          {...(dialog.isRemote !== undefined ? { initialIsRemote: dialog.isRemote } : {})}
+          close={() => setDialog(null)}
+          onOpenRemotes={() => setDialog({ kind: 'remotes' })}
+          onAfterPull={(dir) => {
+            setNotice(t('git.actionOk'))
+            loadStatus(projectId, dir !== project.dir ? dir : undefined)
+            if (mode === 'worktree') void refreshReview()
+            window.dispatchEvent(new CustomEvent('cwb-git-refresh'))
+          }}
+        />
+      )}
+      {dialog !== null && dialog.kind === 'merge' && project !== undefined && selectedRepoDir !== null && syncBridge !== null && (
+        <GitMergeDialog
+          bridge={syncBridge}
+          projectDir={project.dir}
+          repos={repos}
+          initialRepoDir={selectedRepoDir}
+          initialStatus={status}
+          initialBranch={dialog.branch}
+          close={() => setDialog(null)}
+          onAfterMerge={(dir) => {
+            setNotice(t('git.actionOk'))
+            loadStatus(projectId, dir !== project.dir ? dir : undefined)
+            if (mode === 'worktree') void refreshReview()
+            window.dispatchEvent(new CustomEvent('cwb-git-refresh'))
+          }}
+        />
+      )}
+      {dialog !== null && dialog.kind !== 'push' && dialog.kind !== 'pull' && dialog.kind !== 'merge' && (
         <GitDialog
           state={dialog}
           projectId={projectId}
@@ -559,7 +726,14 @@ function GitHistory(props: GitHistoryProps) {
   /** v2.2.7（用户需求）：分支过滤——null=--all 全分支；分支右键「查看提交记录」设置 */
   const [logBranch, setLogBranch] = useState<string | null>(null)
   const [sel, setSel] = useState<string | null>(null)
-  const [detail, setDetail] = useState<{ hash: string; message: string; author: string; date: string; files: GitCommitFileInfo[] } | null>(null)
+  const [detail, setDetail] = useState<{
+    hash: string
+    message: string
+    author: string
+    date: string
+    files: GitCommitFileInfo[]
+    branches: string[]
+  } | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   /** v2.2.5：详情加载失败显性化（此前静默空面板——用户无从得知原因） */
   const [detailError, setDetailError] = useState('')
@@ -617,15 +791,22 @@ function GitHistory(props: GitHistoryProps) {
       .then((r) => {
         if (r.ok) {
           setDetailError('')
-          setDetail({ hash: sel, message: r.message, author: r.author, date: r.date, files: r.files })
+          setDetail({
+            hash: sel,
+            message: r.message,
+            author: r.author,
+            date: r.date,
+            files: r.files,
+            branches: r.branches ?? []
+          })
         } else {
           setDetailError(r.error)
-          setDetail({ hash: sel, message: '', author: '', date: '', files: [] })
+          setDetail({ hash: sel, message: '', author: '', date: '', files: [], branches: [] })
         }
       })
       .catch((e: unknown) => {
         setDetailError(errMsg(e))
-        setDetail({ hash: sel, message: '', author: '', date: '', files: [] })
+        setDetail({ hash: sel, message: '', author: '', date: '', files: [], branches: [] })
       })
       .finally(() => setDetailLoading(false))
   }, [sel, projectId, repoArg])
@@ -660,6 +841,10 @@ function GitHistory(props: GitHistoryProps) {
     const current = status?.current === name
     const out: Array<{ label: string; danger?: boolean; onClick: () => void }> = [
       {
+        label: '复制分支名',
+        onClick: () => void window.cwb.clipboardWriteText(name).catch(() => {})
+      },
+      {
         // v2.2.7（用户需求）：中间时间线切换为该分支的提交（git log <branch>）
         label: t('git.viewBranchLog'),
         onClick: () => {
@@ -684,14 +869,24 @@ function GitHistory(props: GitHistoryProps) {
       label: t('git.newBranchFrom'),
       onClick: () => openDialog({ kind: 'newBranch', base: isRemote ? name : name })
     })
-    if (!isRemote && !current) {
+    if (!current) {
       out.push({
-        label: t('git.mergeInto'),
+        label: t('git.mergeIntoNamed', { name, target: status?.current ?? 'HEAD' }),
         onClick: () => openDialog({ kind: 'merge', branch: name })
       })
     }
-    out.push({ label: t('git.pull'), onClick: () => openDialog({ kind: 'pull' }) })
-    out.push({ label: t('git.pushBtn'), onClick: () => openDialog({ kind: 'push' }) })
+    out.push({
+      label: current
+        ? t('git.pullNamed', { name })
+        : t('git.pullIntoNamed', { name, target: status?.current ?? 'HEAD' }),
+      onClick: () => openDialog({ kind: 'pull', branch: name, isRemote })
+    })
+    if (!isRemote) {
+      out.push({
+        label: t('git.pushNamed', { name }),
+        onClick: () => openDialog({ kind: 'push', branch: name })
+      })
+    }
     if (!isRemote && !current) {
       out.push({
         label: t('git.deleteBranch'),
@@ -754,6 +949,18 @@ function GitHistory(props: GitHistoryProps) {
                 </span>
                 {b.ahead !== undefined && b.ahead > 0 && <span className="badge ahead">↑{b.ahead}</span>}
                 {b.behind !== undefined && b.behind > 0 && <span className="badge behind">↓{b.behind}</span>}
+                <button
+                  type="button"
+                  className="git-branch-quick"
+                  title={`复制分支名：${b.name}`}
+                  aria-label={`复制分支名 ${b.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void window.cwb.clipboardWriteText(b.name).catch(() => {})
+                  }}
+                >
+                  ⧉
+                </button>
                 {!isCur && (
                   <button
                     type="button"
@@ -789,6 +996,18 @@ function GitHistory(props: GitHistoryProps) {
               <span className="git-branch-name mono" title={b.name}>
                 {b.name}
               </span>
+              <button
+                type="button"
+                className="git-branch-quick"
+                title={`复制分支名：${b.name}`}
+                aria-label={`复制分支名 ${b.name}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void window.cwb.clipboardWriteText(b.name).catch(() => {})
+                }}
+              >
+                ⧉
+              </button>
             </div>
           ))}
           {stashes.length > 0 && (
@@ -916,6 +1135,30 @@ function GitHistory(props: GitHistoryProps) {
                 <span>·</span>
                 <span className="mono">{relTime(detail.date)}</span>
               </div>
+              {detail.branches.length > 0 && (
+                <div
+                  className="git-detail-branches"
+                  data-testid="git-detail-branches"
+                  style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6, alignItems: 'center' }}
+                >
+                  <span className="muted" style={{ fontSize: 11 }}>所在分支：</span>
+                  {detail.branches.slice(0, 12).map((br) => (
+                    <button
+                      key={br}
+                      type="button"
+                      className={`git-ref-pill ${br.includes('/') ? 'remote' : 'local'}`}
+                      style={{ cursor: 'pointer', border: 'none' }}
+                      title={`点击复制分支名：${br}`}
+                      onClick={() => void window.cwb.clipboardWriteText(br).catch(() => {})}
+                    >
+                      {br}
+                    </button>
+                  ))}
+                  {detail.branches.length > 12 && (
+                    <span className="muted mono" style={{ fontSize: 11 }}>+{detail.branches.length - 12}</span>
+                  )}
+                </div>
+              )}
               <div className="git-detail-acts">
                 <button
                   type="button"
@@ -1059,15 +1302,18 @@ function GitHistory(props: GitHistoryProps) {
 
 type DialogState =
   | null
-  | { kind: 'pull' }
-  | { kind: 'push' }
+  | { kind: 'pull'; branch?: string; isRemote?: boolean }
+  | { kind: 'push'; branch?: string }
   | { kind: 'merge'; branch: string }
   | { kind: 'newBranch'; base?: string }
   | { kind: 'stash' }
   | { kind: 'remotes' }
 
 interface GitDialogProps {
-  state: Exclude<DialogState, null>
+  state: Exclude<
+    DialogState,
+    null | { kind: 'push'; branch?: string } | { kind: 'pull'; branch?: string; isRemote?: boolean } | { kind: 'merge'; branch: string }
+  >
   projectId: string
   status: GitRepoStatus | null
   close: () => void
@@ -1080,10 +1326,6 @@ function GitDialog(props: GitDialogProps) {
   const { state, close, runAction, status, reloadStatus } = props
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  /** 模式单选（合并/拉取） */
-  const [mergeMode, setMergeMode] = useState<'default' | 'ff-only' | 'no-ff'>('default')
-  const [pullMode, setPullMode] = useState<'default' | 'rebase' | 'ff-only'>('default')
-  const [pushForce, setPushForce] = useState(false)
   const [branchName, setBranchName] = useState('')
   const [branchBase, setBranchBase] = useState('')
   const [stashMsg, setStashMsg] = useState('')
@@ -1118,64 +1360,6 @@ function GitDialog(props: GitDialogProps) {
   const errBar = error !== '' ? <p className="inline-error" role="alert">{error}</p> : null
 
   switch (state.kind) {
-    case 'pull':
-      return (
-        <GitOverlay onClose={close} label={t('git.pullTitle')}>
-          {title(t('git.pullTitle'))}
-          <div className="git-radio" role="radiogroup" aria-label={t('git.pullModeLabel')}>
-            {(['default', 'rebase', 'ff-only'] as const).map((m) => (
-              <label key={m}>
-                <input type="radio" name="pull-mode" checked={pullMode === m} onChange={() => setPullMode(m)} />
-                {t(`git.pullMode.${m}`)}
-              </label>
-            ))}
-          </div>
-          {errBar}
-          {actions(t('git.pullConfirm'), () => void act({ op: 'pull', mode: pullMode }))}
-        </GitOverlay>
-      )
-    case 'push':
-      return (
-        <GitOverlay onClose={close} label={t('git.pushTitle')}>
-          {title(t('git.pushTitle'))}
-          <p className="muted git-dialog-hint">{t('git.pushHint')}</p>
-          <label className="git-check">
-            <input type="checkbox" checked={pushForce} onChange={(e) => setPushForce(e.target.checked)} data-testid="git-push-force" />
-            {t('git.pushForce')}
-          </label>
-          {pushForce && <p className="inline-error" role="alert">{t('git.pushForceWarn')}</p>}
-          {errBar}
-          {actions(t('git.pushConfirm'), () => {
-            if (pushForce && !window.confirm(t('git.pushForceConfirm'))) return
-            const cur = status?.current ?? ''
-            const curInfo = status?.branches.find((b) => b.name === cur)
-            const firstRemote = status?.remotes[0]?.name
-            void act({
-              op: 'push',
-              force: pushForce,
-              remote: curInfo?.upstream !== undefined || firstRemote === undefined ? undefined : firstRemote,
-              branch: curInfo?.upstream !== undefined ? undefined : cur,
-              setUpstream: curInfo?.upstream === undefined && firstRemote !== undefined && cur !== ''
-            })
-          }, pushForce)}
-        </GitOverlay>
-      )
-    case 'merge':
-      return (
-        <GitOverlay onClose={close} label={t('git.mergeTitle', { name: state.branch })}>
-          {title(t('git.mergeTitle', { name: state.branch }))}
-          <div className="git-radio" role="radiogroup" aria-label={t('git.mergeModeLabel')}>
-            {(['default', 'ff-only', 'no-ff'] as const).map((m) => (
-              <label key={m}>
-                <input type="radio" name="merge-mode" checked={mergeMode === m} onChange={() => setMergeMode(m)} data-testid={`git-merge-${m}`} />
-                {t(`git.mergeMode.${m}`)}
-              </label>
-            ))}
-          </div>
-          {errBar}
-          {actions(t('git.mergeConfirm'), () => void act({ op: 'merge', branch: state.branch, mode: mergeMode }))}
-        </GitOverlay>
-      )
     case 'newBranch':
       return (
         <GitOverlay onClose={close} label={t('git.newBranchTitle')}>

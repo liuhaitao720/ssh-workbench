@@ -24,7 +24,7 @@ const MAX_DIFF_LINES = 4_000
 
 /** 远程命令构造（照 ipc.ts remoteDirProbeCommand 先例：bash -ic 包装 + 单引号转义） */
 export function gitCommand(dir: string, args: string[]): string {
-  const full = `git -C ${posixQuote(dir)} --no-pager ${args.map(posixQuote).join(' ')}`
+  const full = `git -C ${posixQuote(dir)} -c core.quotepath=false --no-pager ${args.map(posixQuote).join(' ')}`
   return `bash -ic ${posixQuote(full)}`
 }
 
@@ -159,7 +159,10 @@ export function localGitRunner(dir: string, env?: Record<string, string>): GitRu
   return {
     async run(args) {
       try {
-        const { stdout } = await execFileAsync('git', ['-C', dir, '--no-pager', ...args], {
+        const { stdout } = await execFileAsync(
+          'git',
+          ['-C', dir, '-c', 'core.quotepath=false', '--no-pager', ...args],
+          {
           maxBuffer: MAX_DIFF_BYTES * 4,
           ...(env !== undefined ? { env } : {})
         })

@@ -21,6 +21,8 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { posixQuote, type GitRunner } from './git-diff'
+import { buildMergeArgs, buildPullArgs, buildPushArgs } from '../shared/git-workbench'
+import { getPushPreview, parsePushPreviewCommits } from './git-workbench/remote-service'
 import type {
   GitBranchInfo,
   GitFileStatus,
@@ -28,6 +30,9 @@ import type {
   GitCommitInfo,
   GitMergeMode,
   GitPullMode,
+  GitPushForceMode,
+  GitPushPreviewResult,
+  GitPushTagsMode,
   GitRemoteInfo,
   GitRepoEntry,
   GitRepoStatus,
@@ -310,22 +315,51 @@ export async function gitLog(runner: GitRunner, limit = 200, branch?: string): P
   return parseLog(await runner.run(logArgs(limit, branch)))
 }
 
+/** 包含指定提交的本地与远程分支清单 */
+export function commitBranchesArgs(hash: string): string[] {
+  return ['branch', '-a', '--contains', hash, '--format=%(refname:short)']
+}
+
+export function parseCommitBranches(out: string): string[] {
+  const seen = new Set<string>()
+  const list: string[] = []
+  for (const raw of out.split('\n')) {
+    const name = raw.trim()
+    if (name === '' || name.startsWith('(') || name.endsWith('/HEAD') || seen.has(name)) continue
+    seen.add(name)
+    list.push(name)
+  }
+  return list
+}
+
 export async function gitCommitDetail(
   runner: GitRunner,
   hash: string
-): Promise<{ message: string; author: string; date: string; files: GitCommitFileInfo[] }> {
-  const [detailOut, numstatOut] = await Promise.all([
+): Promise<{ message: string; author: string; date: string; files: GitCommitFileInfo[]; branches: string[] }> {
+  const [detailOut, numstatOut, branchesOut] = await Promise.all([
     runner.run(commitDetailArgs(hash)),
-    runner.run(commitNumstatArgs(hash))
+    runner.run(commitNumstatArgs(hash)),
+    runner.run(commitBranchesArgs(hash)).catch(() => '')
   ])
   const meta = parseCommitDetail(detailOut)
   const files = mergeStat(parseNameStatus(detailOut), parseNumstatMap(numstatOut))
-  return { ...meta, files }
+  const branches = parseCommitBranches(branchesOut)
+  return { ...meta, files, branches }
 }
 
 /** 单文件提交 diff 文本（renderer 经 parseUnifiedDiff 渲染——审查视图同款） */
 export async function gitCommitFileDiff(runner: GitRunner, hash: string, path: string): Promise<string> {
   return runner.run(commitFileDiffArgs(hash, path))
+}
+
+export { parsePushPreviewCommits }
+
+/** 推送前预览（委托可移植 git-workbench/remote-service） */
+export async function gitPushPreview(
+  runner: GitRunner,
+  opts: { localBranch: string; remote: string; remoteBranch: string; limit?: number }
+): Promise<GitPushPreviewResult> {
+  return getPushPreview(runner, opts)
 }
 
 // ── 动作（args 构造；执行/错误上抛由 ipc 统一）────────────────────────
@@ -344,25 +378,27 @@ export function createBranchArgs(name: string, base?: string): string[] {
 }
 
 export function mergeArgs(branch: string, mode: GitMergeMode): string[] {
-  const flag = mode === 'ff-only' ? ['--ff-only'] : mode === 'no-ff' ? ['--no-ff'] : []
-  return ['merge', ...flag, branch]
+  return buildMergeArgs(branch, mode)
 }
 
-export function pullArgs(mode: GitPullMode): string[] {
-  const flag = mode === 'rebase' ? ['--rebase'] : mode === 'ff-only' ? ['--ff-only'] : []
-  return ['pull', ...flag]
+export function pullArgs(mode: GitPullMode, remote?: string, branch?: string): string[] {
+  return buildPullArgs(mode, remote, branch)
 }
 
-/** push：无 force；分支无 upstream 时 -u <remote> <branch> 建立跟踪 */
-export function pushArgs(opts: { force?: boolean; remote?: string; branch?: string; setUpstream?: boolean }): string[] {
-  const f = opts.force === true ? ['-f'] : []
-  const tail =
-    opts.setUpstream === true && opts.remote !== undefined && opts.branch !== undefined
-      ? ['-u', opts.remote, opts.branch]
-      : opts.remote !== undefined && opts.branch !== undefined
-        ? [opts.remote, opts.branch]
-        : []
-  return ['push', ...f, ...tail]
+/** push：委托可移植 buildPushArgs */
+export function pushArgs(opts: {
+  force?: boolean
+  forceMode?: GitPushForceMode
+  remote?: string
+  branch?: string
+  localBranch?: string
+  remoteBranch?: string
+  upToCommit?: string
+  setUpstream?: boolean
+  tags?: GitPushTagsMode
+  noVerify?: boolean
+}): string[] {
+  return buildPushArgs(opts)
 }
 
 export function deleteBranchArgs(branch: string, force?: boolean): string[] {

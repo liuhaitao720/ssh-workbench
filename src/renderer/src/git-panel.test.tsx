@@ -67,12 +67,36 @@ afterEach(() => {
 async function openViaMenu(api: ReturnType<typeof installCwbMock>): Promise<void> {
   vi.mocked(api.gitStatus).mockResolvedValue({ ok: true, status: statusFixture() })
   vi.mocked(api.gitLog).mockResolvedValue({ ok: true, commits: COMMITS })
+  vi.mocked(api.gitPushPreview).mockImplementation(async (_pid, opts) => ({
+    ok: true,
+    preview: {
+      remote: opts.remote,
+      localBranch: opts.localBranch,
+      remoteBranch: opts.remoteBranch,
+      isNewBranch: opts.remoteBranch !== 'main',
+      hasUpstream: opts.localBranch === 'main',
+      ...(opts.localBranch === 'main' ? { upstream: 'origin/main' } : {}),
+      ahead: opts.localBranch === 'feature/x' ? 2 : 0,
+      behind: opts.localBranch === 'main' ? 3 : 0,
+      commits:
+        opts.localBranch === 'feature/x'
+          ? [
+              { hash: '550badc4f2d7', short: '550badc', author: 'Haitao LIU', date: '2026-11-23T14:32:11+08:00', subject: 'fix(term): v2.2.4 追加' },
+              { hash: 'c7d9c3244e0', short: 'c7d9c32', author: 'Haitao LIU', date: '2026-11-23T14:10:00+08:00', subject: 'docs(release): v2.2.4 发布说明' }
+            ]
+          : [],
+      truncated: false
+    }
+  }))
   render(<App />)
   // 项目行「项目操作」菜单 → Git 管理…
   const row = await waitFor(() => document.querySelector('li[data-project-id="p1"]') as HTMLElement)
   fireEvent.click(within(row).getByRole('button', { name: '项目操作' }))
   fireEvent.click(await screen.findByText('Git 管理…'))
   await waitFor(() => expect(screen.getByTestId('git-frame')).toBeDefined())
+  // v3 默认直接进入「AI 协同」分屏常用态；本套件测试历史模式功能，先切到「历史」页签
+  fireEvent.click(screen.getByTestId('git-mode-history'))
+  await waitFor(() => expect(screen.getByTestId('git-history')).toBeDefined())
 }
 
 describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
@@ -136,27 +160,123 @@ describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
     await waitFor(() => expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'switch', branch: 'feature/x' }))
   })
 
-  it('拉取弹窗选 --rebase → {op:pull,mode:rebase}；推送勾选 -f → 确认窗后 {op:push,force:true}', async () => {
+  it('拉取弹窗选 --rebase → {op:pull,mode:rebase}；IDEA 式推送弹窗：受保护分支强推需输入分支名确认', async () => {
     const api = installCwbMock({ projects: [gitProject], tasks: [task1] })
     await openViaMenu(api)
     vi.mocked(api.gitAction).mockResolvedValue({ ok: true })
-    // 拉取：默认 merge → rebase 单选 → 确认
+    // 拉取：直接 pull 可选仓库/remote/branch，选 --rebase → 确认
     fireEvent.click(screen.getByTitle('拉取（git pull）'))
     const dlg = await screen.findByRole('dialog', { name: '拉取（git pull）' })
+    expect((within(dlg).getByTestId('git-pull-remote') as HTMLSelectElement).value).toBe('origin')
+    expect((within(dlg).getByTestId('git-pull-branch') as HTMLInputElement).value).toBe('main')
     fireEvent.click(within(dlg).getByLabelText('变基 --rebase'))
-    fireEvent.click(within(dlg).getByText('拉取'))
-    await waitFor(() => expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'pull', mode: 'rebase' }))
-    // 推送：勾选 force → window.confirm（危险确认）→ 确认
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    fireEvent.click(within(dlg).getByTestId('git-pull-submit'))
+    await waitFor(() =>
+      expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'pull', mode: 'rebase', remote: 'origin', branch: 'main' })
+    )
+    // 推送：打开 IDEA 式弹窗 → 展开 split 菜单 → 选强制推送 (-f) → 受保护分支 main 需输入确认
     fireEvent.click(screen.getByTitle('推送（git push）'))
     const pdlg = await screen.findByRole('dialog', { name: '推送（git push）' })
-    fireEvent.click(within(pdlg).getByTestId('git-push-force'))
-    expect(within(pdlg).getByText(/强推会覆盖远端历史/)).toBeDefined()
-    fireEvent.click(within(pdlg).getByText('推送'))
+    await waitFor(() => expect(api.gitPushPreview).toHaveBeenCalledWith('p1', expect.objectContaining({ localBranch: 'main', remote: 'origin', remoteBranch: 'main' })))
+    fireEvent.click(within(pdlg).getByTestId('git-push-menu-btn'))
+    fireEvent.click(within(pdlg).getByTestId('git-push-opt-force'))
+    const confirmBox = await within(pdlg).findByTestId('git-push-force-confirm')
+    expect(confirmBox.textContent).toContain('受保护分支')
+    const submitForce = within(confirmBox).getByTestId('git-push-force-submit') as HTMLButtonElement
+    expect(submitForce.disabled).toBe(true)
+    fireEvent.change(within(confirmBox).getByTestId('git-push-protected-input'), { target: { value: 'main' } })
+    expect(submitForce.disabled).toBe(false)
+    fireEvent.click(submitForce)
     await waitFor(() =>
-      expect(api.gitAction).toHaveBeenCalledWith('p1', expect.objectContaining({ op: 'push', force: true }))
+      expect(api.gitAction).toHaveBeenCalledWith(
+        'p1',
+        expect.objectContaining({ op: 'push', force: true, forceMode: 'force', remote: 'origin', localBranch: 'main', remoteBranch: 'main' })
+      )
     )
-    expect(confirmSpy).toHaveBeenCalled()
+  })
+
+  it('IDEA 式推送弹窗：分支右键定向推送（非当前分支 + 新分支自动 -u + upToCommit + 被拒恢复）', async () => {
+    const api = installCwbMock({ projects: [gitProject], tasks: [task1] })
+    vi.mocked(api.gitCommitDetail).mockResolvedValue({
+      ok: true,
+      message: 'fix(term): v2.2.4 追加',
+      author: 'Haitao LIU',
+      date: '2026-11-23T14:32:11+08:00',
+      files: [{ path: 'src/a.ts', status: 'M', add: 5, del: 1 }]
+    })
+    await openViaMenu(api)
+    // 远程分支右键不显示「推送」，显示 IDEA 式命名 Pull/Merge
+    const remoteRow = screen.getAllByTestId('git-branch').find((el) => el.getAttribute('data-branch') === 'origin/main')!
+    fireEvent.contextMenu(remoteRow)
+    await waitFor(() => expect(screen.getByText('查看提交记录')).toBeDefined())
+    expect(screen.queryByRole('menuitem', { name: /推送/ })).toBeNull()
+    expect(screen.getByText("拉取 'origin/main' 到 'main'…")).toBeDefined()
+    expect(screen.getByText("合并 'origin/main' 到 'main'…")).toBeDefined()
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    // 本地分支 feature/x 右键 → 推送（选中 feature/x 而非 main）
+    const featRow = screen.getAllByTestId('git-branch').find((el) => el.getAttribute('data-branch') === 'feature/x')!
+    fireEvent.contextMenu(featRow)
+    fireEvent.click(await screen.findByText("推送 'feature/x'…"))
+    const pdlg = await screen.findByTestId('git-push-dialog')
+    await waitFor(() => expect(within(pdlg).getByTestId('git-push-new-badge')).toBeDefined())
+    expect((within(pdlg).getByTestId('git-push-local-branch') as HTMLSelectElement).value).toBe('feature/x')
+    expect(within(pdlg).getAllByTestId('git-push-commit')).toHaveLength(2)
+
+    // 修改目标分支名并选择「仅推至第 2 条 commit」
+    fireEvent.change(within(pdlg).getByTestId('git-push-remote-branch'), { target: { value: 'feature/y' } })
+    const commitsAfter = await within(pdlg).findAllByTestId('git-push-commit')
+    fireEvent.contextMenu(commitsAfter[1]!)
+    expect(within(pdlg).getByTestId('git-push-upto-chip').textContent).toContain('c7d9c32')
+
+    // 模拟被拒（non-fast-forward）→ 弹窗保留并展示 Pull (Rebase) 恢复按钮
+    vi.mocked(api.gitAction).mockResolvedValueOnce({
+      ok: false,
+      error: '! [rejected] feature/x -> feature/y (non-fast-forward)'
+    })
+    fireEvent.click(within(pdlg).getByTestId('git-push-submit'))
+    await waitFor(() => expect(within(pdlg).getByTestId('git-push-errors')).toBeDefined())
+    expect(api.gitAction).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({
+        op: 'push',
+        remote: 'origin',
+        localBranch: 'feature/x',
+        remoteBranch: 'feature/y',
+        upToCommit: 'c7d9c3244e0'
+      })
+    )
+    const recover = within(pdlg).getByTestId('git-push-recover')
+    vi.mocked(api.gitAction).mockResolvedValueOnce({ ok: true })
+    fireEvent.click(within(recover).getByText('Pull (Rebase)'))
+    await waitFor(() => expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'pull', mode: 'rebase' }))
+  })
+
+  it('IDEA 式分支右键 Pull 与 Merge（支持远程分支合并 + --squash）', async () => {
+    const api = installCwbMock({ projects: [gitProject], tasks: [task1] })
+    await openViaMenu(api)
+    vi.mocked(api.gitAction).mockResolvedValue({ ok: true })
+    // 右键远程分支 origin/main → Pull 弹窗预填 origin / main
+    const remoteRow = screen.getAllByTestId('git-branch').find((el) => el.getAttribute('data-branch') === 'origin/main')!
+    fireEvent.contextMenu(remoteRow)
+    fireEvent.click(await screen.findByText("拉取 'origin/main' 到 'main'…"))
+    const pullDlg = await screen.findByTestId('git-pull-dialog')
+    expect((within(pullDlg).getByTestId('git-pull-remote') as HTMLSelectElement).value).toBe('origin')
+    expect((within(pullDlg).getByTestId('git-pull-branch') as HTMLInputElement).value).toBe('main')
+    fireEvent.click(within(pullDlg).getByTestId('git-pull-submit'))
+    await waitFor(() =>
+      expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'pull', mode: 'default', remote: 'origin', branch: 'main' })
+    )
+    // 右键远程分支 origin/main → Merge 弹窗预填 origin/main，选 --squash
+    fireEvent.contextMenu(remoteRow)
+    fireEvent.click(await screen.findByText("合并 'origin/main' 到 'main'…"))
+    const mergeDlg = await screen.findByTestId('git-merge-dialog')
+    expect((within(mergeDlg).getByTestId('git-merge-source') as HTMLSelectElement).value).toBe('origin/main')
+    fireEvent.click(within(mergeDlg).getByTestId('git-merge-squash'))
+    fireEvent.click(within(mergeDlg).getByTestId('git-merge-submit'))
+    await waitFor(() =>
+      expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'merge', branch: 'origin/main', mode: 'squash' })
+    )
   })
 
   it('v2.2.7 分支右键「查看提交记录」→ gitLog 带分支过滤 + chip 可清除回全分支', async () => {
@@ -269,6 +389,7 @@ describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
 
     const select = (await screen.findByTestId('git-repo-select')) as HTMLSelectElement
     expect(select.value).toBe('/home/dev/nic/repo-a')
+    fireEvent.click(screen.getByTestId('git-mode-history'))
     await waitFor(() => expect(api.gitStatus).toHaveBeenCalledWith('p-nic', '/home/dev/nic/repo-a'))
     await waitFor(() => expect(api.gitLog).toHaveBeenCalledWith('p-nic', undefined, undefined, '/home/dev/nic/repo-a'))
 
@@ -308,6 +429,7 @@ describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
     await act(async () => {
       useAppStore.getState().openGitPanel('p-mir')
     })
+    fireEvent.click(await screen.findByTestId('git-mode-history'))
 
     // 镜像项目 isGit → 仓库清单直接本地镜像仓（不远端扫描）；repoDir ≠ project.dir
     // → gitStatus/gitLog 显式带镜像 dir（main 侧 gitRunnerFor 镜像分支据此走本地 runner）

@@ -14,6 +14,7 @@ import {
   discardArgs,
   discoverLocalGitRepos,
   fetchArgs,
+  gitPushPreview,
   isSafeGitPath,
   isSafeHash,
   isSafeRef,
@@ -162,15 +163,83 @@ describe('v2.2.5 命令构造（模式旗标）', () => {
     expect(mergeArgs('dev', 'default')).toEqual(['merge', 'dev'])
     expect(mergeArgs('dev', 'ff-only')).toEqual(['merge', '--ff-only', 'dev'])
     expect(mergeArgs('dev', 'no-ff')).toEqual(['merge', '--no-ff', 'dev'])
+    expect(mergeArgs('dev', 'squash')).toEqual(['merge', '--squash', 'dev'])
     expect(pullArgs('default')).toEqual(['pull'])
     expect(pullArgs('rebase')).toEqual(['pull', '--rebase'])
     expect(pullArgs('ff-only')).toEqual(['pull', '--ff-only'])
+    expect(pullArgs('rebase', 'origin', 'feat/x')).toEqual(['pull', '--rebase', 'origin', 'feat/x'])
+    expect(pullArgs('default', 'upstream')).toEqual(['pull', 'upstream'])
   })
-  it('push：force / -u 建上游 / 指定 remote+branch', () => {
+  it('push：force / with-lease / -u / local:remote / upToCommit / tags / noVerify', () => {
     expect(pushArgs({})).toEqual(['push'])
     expect(pushArgs({ force: true })).toEqual(['push', '-f'])
+    expect(pushArgs({ forceMode: 'with-lease' })).toEqual(['push', '--force-with-lease'])
     expect(pushArgs({ force: true, remote: 'origin', branch: 'x' })).toEqual(['push', '-f', 'origin', 'x'])
     expect(pushArgs({ setUpstream: true, remote: 'origin', branch: 'x' })).toEqual(['push', '-u', 'origin', 'x'])
+    expect(pushArgs({ remote: 'origin', localBranch: 'feat', remoteBranch: 'feat', setUpstream: true })).toEqual([
+      'push',
+      '-u',
+      'origin',
+      'feat'
+    ])
+    expect(pushArgs({ remote: 'origin', localBranch: 'feat', remoteBranch: 'release/1.0', setUpstream: true })).toEqual([
+      'push',
+      '-u',
+      'origin',
+      'feat:release/1.0'
+    ])
+    expect(
+      pushArgs({
+        remote: 'origin',
+        localBranch: 'feat',
+        remoteBranch: 'feat',
+        upToCommit: 'abc1234',
+        setUpstream: true
+      })
+    ).toEqual(['push', 'origin', 'abc1234:refs/heads/feat'])
+    expect(pushArgs({ remote: 'origin', branch: 'main', tags: 'follow', noVerify: true })).toEqual([
+      'push',
+      '--follow-tags',
+      '--no-verify',
+      'origin',
+      'main'
+    ])
+    expect(pushArgs({ remote: 'origin', branch: 'main', tags: 'all' })).toEqual(['push', '--tags', 'origin', 'main'])
+  })
+  it('gitPushPreview：已有远程分支（ahead/behind）与新建远程分支', async () => {
+    const existingRunner = {
+      run: async (args: string[]) => {
+        if (args[0] === 'rev-parse' && args.includes('main@{u}')) return 'origin/main\n'
+        if (args[0] === 'rev-parse' && args.includes('refs/remotes/origin/main')) return 'deadbeef\n'
+        if (args[0] === 'rev-list') return '1\t2\n'
+        if (args[0] === 'log') {
+          return 'aaa1111\x1faaa1111\x1fAlice\x1f2026-12-17T10:00:00+08:00\x1ffeat: one\nbbb2222\x1fbbb2222\x1fBob\x1f2026-12-17T09:00:00+08:00\x1ffix: two\n'
+        }
+        return ''
+      }
+    }
+    const pv = await gitPushPreview(existingRunner, { localBranch: 'main', remote: 'origin', remoteBranch: 'main' })
+    expect(pv.isNewBranch).toBe(false)
+    expect(pv.hasUpstream).toBe(true)
+    expect(pv.upstream).toBe('origin/main')
+    expect(pv.ahead).toBe(2)
+    expect(pv.behind).toBe(1)
+    expect(pv.commits.map((c) => c.short)).toEqual(['aaa1111', 'bbb2222'])
+    expect(pv.truncated).toBe(false)
+
+    const newRunner = {
+      run: async (args: string[]) => {
+        if (args[0] === 'rev-parse') throw new Error('not found')
+        if (args[0] === 'log') return 'ccc3333\x1fccc3333\x1fAlice\x1f2026-12-17T11:00:00+08:00\x1ffeat: new\n'
+        return ''
+      }
+    }
+    const pvNew = await gitPushPreview(newRunner, { localBranch: 'feat/new', remote: 'origin', remoteBranch: 'feat/new' })
+    expect(pvNew.isNewBranch).toBe(true)
+    expect(pvNew.hasUpstream).toBe(false)
+    expect(pvNew.ahead).toBe(1)
+    expect(pvNew.behind).toBe(0)
+    expect(pvNew.commits).toHaveLength(1)
   })
   it('分支动作：switch/-c/跟踪检出/-d/-D', () => {
     expect(switchArgs('main')).toEqual(['switch', 'main'])

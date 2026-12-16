@@ -1,0 +1,5 @@
+export * from './adapter'
+export * from './sync-bridge'
+export * from './GitWorkbenchView'
+export * from './GitPushDialog'
+export * from './GitPullMergeDialogs'

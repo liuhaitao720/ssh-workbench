@@ -803,6 +803,7 @@ export function TerminalPanel() {
   // v2.2.5 Git 前台（GitFrame；工作区模式内部复用 DiffReview）
   const gitPanel = useAppStore((s) => s.gitPanel)
   const gitActive = useAppStore((s) => s.gitActive)
+  const gitSplit = useAppStore((s) => s.gitSplit)
   const sshConsoleCid = useAppStore((s) => s.sshConsoleCid)
   /** v0.5.3 终端主题联动：effectiveTheme/termFollowsTheme 任一变化 → 遍历缓存
    *  逐实例换 theme（v1.0.8 起 applyTermTheme 同步 composition-view 主题变量；
@@ -837,8 +838,10 @@ export function TerminalPanel() {
   // v2.3.0（收口评审 V-2 复核）：「激活」也要把前台算进去——否则从 Git 工作台切回原先那个
   // 任务时 activeTaskId 没变、active 不翻转，「激活即聚焦」不跑，终端重新可见却接不到键盘
   // （Ctrl+Tab 环绕回来、鼠标点回原任务 tab 都会卡在这一步）。方向键导航的让位在聚焦 effect 里
+  const gitVisible = (reviewActive && reviewState !== null) || (gitActive && gitPanel !== null)
+  const splitActive = gitVisible && gitSplit && activeTaskId !== null && !sshActive && activeTermLocalId === null
   const taskFrontHidden =
-    (reviewActive && reviewState !== null) || (gitActive && gitPanel !== null) || sshActive || activeTermLocalId !== null
+    (gitVisible && !splitActive) || sshActive || activeTermLocalId !== null
 
   // 第 2 步 W4（确认单 3.1 任务面 / 4.1–4.4）：任务终端上下文条（cwd + 模型 + 占用）
   const activeTask = tasks.find((t) => t.id === activeTaskId)
@@ -850,29 +853,30 @@ export function TerminalPanel() {
     activeTask !== undefined && connectionIdOfTask({ projects, connections }, activeTask) !== undefined
 
   return (
-    <div className="terminal-panel">
-      {!taskFrontHidden && activeTask !== undefined && <TaskTermStrip task={activeTask} remote={activeTaskRemote} />}
-      {/* v2.0.2 审查前台 / v2.1.0 SSH 前台 / v2.2.5 Git 前台：终端常驻但隐藏（不卸载）。
-          v2.1.2：sshActive 即隐藏（含 cid=null 的 SSH 视图空态） */}
-      <div
-        className="terminal-hosts"
-        style={taskFrontHidden ? { display: 'none' as const } : undefined}
-      >
-        {openTasks.length === 0 ? (
-          /* 零项目时提示由主区 empty-hint 承担（A3），此处不再叠加一句误导文案 */
-          projects.length > 0 && <div className="terminal-empty">{t('term.empty')}</div>
-        ) : (
-          <>
-            {openTasks.map((t) => (
-              <TerminalView key={t.id} task={t} active={t.id === activeTaskId && !taskFrontHidden} />
-            ))}
-            {searchOpen && <TerminalSearchBar />}
-          </>
-        )}
+    <div className={splitActive ? 'terminal-panel git-split' : 'terminal-panel'}>
+      <div className={splitActive ? 'terminal-split-left' : undefined} style={splitActive ? undefined : { display: 'contents' }}>
+        {!taskFrontHidden && activeTask !== undefined && <TaskTermStrip task={activeTask} remote={activeTaskRemote} />}
+        {/* v2.0.2 审查前台 / v2.1.0 SSH 前台 / v2.2.5 Git 前台：终端常驻但隐藏（不卸载）。
+            v2.1.2：sshActive 即隐藏（含 cid=null 的 SSH 视图空态） */}
+        <div
+          className="terminal-hosts"
+          style={taskFrontHidden ? { display: 'none' as const } : undefined}
+        >
+          {openTasks.length === 0 ? (
+            /* 零项目时提示由主区 empty-hint 承担（A3），此处不再叠加一句误导文案 */
+            projects.length > 0 && <div className="terminal-empty">{t('term.empty')}</div>
+          ) : (
+            <>
+              {openTasks.map((t) => (
+                <TerminalView key={t.id} task={t} active={t.id === activeTaskId && !taskFrontHidden} />
+              ))}
+              {searchOpen && <TerminalSearchBar />}
+            </>
+          )}
+        </div>
       </div>
-      {/* v2.2.5 Git 工作台前台（合并审查视图——DiffReview 作为工作区模式嵌在
-          GitFrame 内渲染；用户指令：审查窗口移除） */}
-      {((reviewActive && reviewState !== null) || (gitActive && gitPanel !== null)) && <GitFrame />}
+      {/* v2.2.5 Git 工作台前台（支持分屏协同模式） */}
+      {gitVisible && <GitFrame />}
       {sshConsoleCid !== null && (
         <div
           className="ssh-console-host"
