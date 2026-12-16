@@ -115,6 +115,8 @@ export interface RemoteSettingsSink {
 export interface BuildSettingsOptions {
   /** hooks URL base（协议+主机+端口；缺省=本机接收端 http://127.0.0.1:<port>） */
   urlBase?: string
+  /** v0.3.0 远程 hook URL 附加鉴权查询串（如 `&k=<token>`；本地任务不传） */
+  authQuery?: string
   /** 远端写落点（提供时跳过本地写，返回 sink.path；缺省=本地 settingsDir 原子写） */
   sink?: RemoteSettingsSink
   /**
@@ -461,12 +463,13 @@ export function startTaskActivityServer(opts: TaskActivityOptions): TaskActivity
       const st = ensureState(taskId)
       const epoch = st.epoch
       const base = buildOpts?.urlBase ?? `http://127.0.0.1:${port}`
+      const authQuery = buildOpts?.authQuery ?? ''
       const hook = (event: string, matcher?: string) => ({
         ...(matcher ? { matcher } : {}),
         hooks: [
           {
             type: 'http',
-            url: `${base}/hook/${event}?e=${epoch}&t=${encodeURIComponent(taskId)}`,
+            url: `${base}/hook/${event}?e=${epoch}&t=${encodeURIComponent(taskId)}${authQuery}`,
             // v2.2.0：可作答 hook 挂起等手机答复（3600s）；其余保持 3s 旁路超时
             timeout: ANSWERABLE_EVENTS.has(event) ? ANSWER_HOOK_TIMEOUT_SEC : 3
           }

@@ -555,12 +555,45 @@ describe('v2.0.2 推送服务器侧化（hook URL 基址门控 + hook.event 回�
     return { hub, transport }
   }
 
-  it('hookUrlBaseFor：server ≥0.1.1 → server 本机口；旧 server → 回退 forwardIn 口；serverPushesNotifyFor 同门控', async () => {
+  it('hookUrlBaseFor：有 runtime.json 端点 → 动态口 + hookAuthQueryFor 鉴权串；旧/无 runtime → 回退 forwardIn（绝不硬编码 17717）', async () => {
     const conn = new FakeConnection()
-    const { hub } = makeHookHub(conn, { version: '0.1.1' })
-    await expect(hub.hookUrlBaseFor('c1')).resolves.toBe('http://127.0.0.1:17717')
+    const baseMgr = conn.asManager()
+    const rtJson = JSON.stringify({
+      port: 43210,
+      token: 'hook-token-0123456789abcdef',
+      uid: 1001,
+      pid: 999,
+      version: '0.3.0'
+    })
+    const mgrWithRuntime = {
+      ...baseMgr,
+      exec: async (_id: string, cmd: string) => {
+        if (cmd === 'printf %s "$HOME"') return { code: 0, stdout: '/home/u1', stderr: '' }
+        if (cmd.startsWith('cat ') && cmd.includes('runtime.json')) return { code: 0, stdout: rtJson, stderr: '' }
+        return { code: 1, stdout: '', stderr: '' }
+      }
+    }
+    const transport = new FakeTransport()
+    transport.versionPayload = '0.3.0'
+    const hub = new RemotePtyHub({
+      connection: mgrWithRuntime,
+      callbacks: { onData: () => {}, onExit: () => {} },
+      onServerLog: () => {},
+      transportFactory: (events) => {
+        transport.bind(events)
+        return transport
+      }
+    })
+    await expect(hub.hookUrlBaseFor('c1')).resolves.toBe('http://127.0.0.1:43210')
+    await expect(hub.hookAuthQueryFor('c1')).resolves.toBe('&k=hook-token-0123456789abcdef')
     expect(hub.serverPushesNotifyFor('c1')).toBe(true)
     hub.disposeAll()
+
+    // 无 runtime.json 时即使版本 ≥0.1.1 也回退 forwardIn，绝不硬编码 17717
+    const noRt = makeHookHub(new FakeConnection(), { version: '0.3.0' })
+    await expect(noRt.hub.hookUrlBaseFor('c1b')).resolves.toBe('http://127.0.0.1:31280')
+    await expect(noRt.hub.hookAuthQueryFor('c1b')).resolves.toBeUndefined()
+    noRt.hub.disposeAll()
 
     const old = makeHookHub(new FakeConnection(), { version: '0.1.0' })
     await expect(old.hub.hookUrlBaseFor('c2')).resolves.toBe('http://127.0.0.1:31280')

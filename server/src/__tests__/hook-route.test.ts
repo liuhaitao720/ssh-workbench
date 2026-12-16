@@ -27,7 +27,9 @@ describe('v2.0.2 /hook 接收口 → hook.event 转发 + 服务器侧推送', ()
     )
     server = new CwbServer({ port: 0, notifyHome: home, log: () => {} })
     const { port } = await server.start()
-    ws = new WebSocket(`ws://127.0.0.1:${port}`)
+    ws = new WebSocket(`ws://127.0.0.1:${port}`, {
+      headers: { Authorization: `Bearer ${server.token}` }
+    })
     frames = []
     await new Promise<void>((resolve, reject) => {
       ws.once('open', resolve)
@@ -52,7 +54,7 @@ describe('v2.0.2 /hook 接收口 → hook.event 转发 + 服务器侧推送', ()
   it('POST /hook/UserPromptSubmit?t&e → 200 空体 + hook.event 帧转发（epoch 原样）', async () => {
     const port = (server as unknown as { port: number }).port
     const res = await fetch(
-      `http://127.0.0.1:${port}/hook/UserPromptSubmit?t=t-hook-1&e=3`,
+      `http://127.0.0.1:${port}/hook/UserPromptSubmit?t=t-hook-1&e=3&k=${encodeURIComponent(server.token)}`,
       { method: 'POST', body: '{}' }
     )
     expect(res.status).toBe(200)
@@ -69,15 +71,20 @@ describe('v2.0.2 /hook 接收口 → hook.event 转发 + 服务器侧推送', ()
   it('缺 t/e 的 hook POST → 仍 200（不干扰 claude）且不转发', async () => {
     const port = (server as unknown as { port: number }).port
     const before = frames.filter((f) => f.type === 'hook.event').length
-    const res = await fetch(`http://127.0.0.1:${port}/hook/Stop?t=only`, { method: 'POST' })
+    const res = await fetch(
+      `http://127.0.0.1:${port}/hook/Stop?t=only&k=${encodeURIComponent(server.token)}`,
+      { method: 'POST' }
+    )
     expect(res.status).toBe(200)
     await new Promise((r) => setTimeout(r, 150))
     expect(frames.filter((f) => f.type === 'hook.event').length).toBe(before)
   })
 
-  it('健康口不受影响（GET / 仍回版本 JSON）', async () => {
+  it('健康口不受影响（GET / 带鉴权回版本 JSON）', async () => {
     const port = (server as unknown as { port: number }).port
-    const res = await fetch(`http://127.0.0.1:${port}/`)
+    const res = await fetch(`http://127.0.0.1:${port}/`, {
+      headers: { Authorization: `Bearer ${server.token}` }
+    })
     expect(res.status).toBe(200)
     expect(await res.text()).toContain('"server":"cwb-server"')
   })
@@ -94,7 +101,9 @@ describe('v2.0.2 /hook 接收口 → hook.event 转发 + 服务器侧推送', ()
       return 'ignored'
     }
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/hook/Stop?t=t-body&e=2`, {
+      const res = await fetch(
+        `http://127.0.0.1:${port}/hook/Stop?t=t-body&e=2&k=${encodeURIComponent(server.token)}`,
+        {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ last_assistant_message: 'PONG' })
@@ -123,7 +132,9 @@ describe('v2.0.2 /hook 接收口 → hook.event 转发 + 服务器侧推送', ()
       return 'ignored'
     }
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/hook/Stop?t=t-present&e=2`, {
+      const res = await fetch(
+        `http://127.0.0.1:${port}/hook/Stop?t=t-present&e=2&k=${encodeURIComponent(server.token)}`,
+        {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ last_assistant_message: 'X' })
@@ -166,7 +177,7 @@ describe('v2.2.0 /hook 挂起 → 手机提交 → 决策 JSON', () => {
   }
 
   function hookUrl(event: string, taskId: string): string {
-    return `http://127.0.0.1:${port}/hook/${event}?t=${taskId}&e=1`
+    return `http://127.0.0.1:${port}/hook/${event}?t=${taskId}&e=1&k=${encodeURIComponent(server.token)}`
   }
 
   function postHook(
@@ -200,7 +211,9 @@ describe('v2.2.0 /hook 挂起 → 手机提交 → 决策 JSON', () => {
     server = new CwbServer({ port: 0, notifyHome: home, log: () => {} })
     ;({ port } = await server.start())
     server.answer.setSurface(SURFACE)
-    ws = new WebSocket(`ws://127.0.0.1:${port}`)
+    ws = new WebSocket(`ws://127.0.0.1:${port}`, {
+      headers: { Authorization: `Bearer ${server.token}` }
+    })
     frames = []
     await new Promise<void>((resolve, reject) => {
       ws.once('open', resolve)

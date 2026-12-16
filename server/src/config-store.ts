@@ -6,7 +6,7 @@
  * VM 本地盘，不经协议回传明文密钥字段以外内容——契约本身只有 proxyUrl，读写
  * 均按契约白名单字段过滤，未知字段不透传（防将来加敏感字段被旧客户端读走）。
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { RemoteProxyConfig } from './shared/types'
@@ -41,9 +41,14 @@ export class ConfigStore {
   /** 写（patch 合并：undefined 值=删除该键——sanitize 后自然落空）；原子落盘 */
   set(patch: Partial<RemoteProxyConfig>): RemoteProxyConfig {
     const next = sanitizeConfig({ ...this.get(), ...patch })
-    mkdirSync(dirname(this.filePath), { recursive: true })
+    mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 })
     const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`
-    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    try {
+      chmodSync(tmp, 0o600)
+    } catch {
+      /* 非 POSIX 环境忽略 chmod 错误 */
+    }
     renameSync(tmp, this.filePath)
     this.cache = next
     return next

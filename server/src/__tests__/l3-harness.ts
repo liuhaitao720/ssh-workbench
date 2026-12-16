@@ -3,7 +3,7 @@
  * 仅测试域使用（vitest include 只认 *.test.ts——本文件不进测试清单）。
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -70,10 +70,13 @@ function sweepStaleBundles(outDir: string): void {
 export interface ServerProc {
   proc: ChildProcess
   port: number
+  token: string
   workDir: string
   /** 结束（SIGTERM→超时 SIGKILL；临时目录清理） */
   stop: () => Promise<void>
 }
+
+const portTokens = new Map<number, string>()
 
 /** 起真实 server 子进程（--port 0 动态口），等 listening 行 */
 export async function bootServer(): Promise<ServerProc> {
@@ -100,11 +103,21 @@ export async function bootServer(): Promise<ServerProc> {
   })
   const port = (JSON.parse(line) as { port: number }).port
   expect(port).toBeGreaterThan(0)
+  const runtime = JSON.parse(readFileSync(join(workDir, 'cwb-home', 'runtime.json'), 'utf8')) as {
+    port: number
+    token: string
+  }
+  expect(runtime.port).toBe(port)
+  expect(typeof runtime.token).toBe('string')
+  expect(runtime.token.length).toBeGreaterThan(0)
+  portTokens.set(port, runtime.token)
   return {
     proc,
     port,
+    token: runtime.token,
     workDir,
     stop: async () => {
+      portTokens.delete(port)
       if (proc.exitCode === null) {
         proc.kill('SIGTERM')
         // v2.3.0 前置清障（T-1）：原 `const { once } = await import('node:events')` 在
@@ -153,9 +166,13 @@ export function waitFor(
   })
 }
 
-export function connect(port: number): Promise<WebSocket> {
+export function connect(port: number, token?: string): Promise<WebSocket> {
+  const auth = token ?? portTokens.get(port)
   return new Promise((resolve_, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${port}`,
+      auth !== undefined ? { headers: { Authorization: `Bearer ${auth}` } } : undefined
+    )
     ws.once('open', () => resolve_(ws))
     ws.once('error', reject)
     // 帧类型轨迹（flake 自诊断：超时错误里带最近帧序列，免猜测）

@@ -12,6 +12,7 @@
  * 连接/任务生命周期元数据（taskId/pid/端口/错误类别），绝不含 task.data、
  * argv、错误帧原文。
  */
+import { randomUUID } from 'node:crypto'
 import { type WebSocket, WebSocketServer } from 'ws'
 import { createServer, type Server as HttpServer } from 'node:http'
 import pkg from '../package.json'
@@ -24,6 +25,13 @@ import { ServerNotifier, loadNotifyExtras, type AnswerConfig } from './notify'
 import { AnswerService } from './answer-store'
 import { AnswerPage } from './answer-page'
 import { CloudflareTunnel, resolveCloudflaredBin, type TunnelState } from './tunnel'
+import {
+  extractAuthToken,
+  generateAuthToken,
+  removeRuntimeFileIfOwned,
+  timingSafeTokenEqual,
+  writeRuntimeFile
+} from './runtime-file'
 
 /** server 版本（package.json 单一事实源；server.version 帧与 S7 升级比对共用） */
 export const VERSION: string = pkg.version
@@ -63,7 +71,7 @@ export const SERVER_CAPABILITIES = {
 export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
 
 export interface CwbServerOptions {
-  /** 监听端口（默认 17717——与客户端约定固定口；0=OS 动态分配，测试用） */
+  /** 监听端口（默认 0=OS 动态分配；同机多用户隔离，不再默认绑定固定 17717） */
   port?: number
   /** 监听地址（默认 127.0.0.1——信任边界，见文件头） */
   host?: string
@@ -75,6 +83,10 @@ export interface CwbServerOptions {
   log?: LogFn
   /** v2.0.2 webhook 配置定位 HOME（缺省=process.env.HOME；测试注入临时目录） */
   notifyHome?: string
+  /** v0.3.0 鉴权 token（缺省自动生成 256-bit base64url；不可禁用鉴权） */
+  authToken?: string
+  /** v0.3.0 运行期目录（设置时 start() 写 runtime.json、shutdown() 清理；main.ts 传 CWB_SERVER_HOME） */
+  serverHome?: string
 }
 
 export const DEFAULT_PORT = 17_717
@@ -121,20 +133,30 @@ export class CwbServer {
   private answerPollTimer: NodeJS.Timeout | undefined
   /** 配置同步串行链（避免并发启停页面/隧道） */
   private answerSyncing: Promise<void> = Promise.resolve()
+  /** v0.3.0 应答页固定口冲突去重标记（避免 10s 轮询反复刷屏） */
+  private lastAnswerPortConflict: number | undefined
+  /** v0.3.0 实例唯一 ID / 属主 UID / 鉴权 token / 运行期目录 */
+  readonly instanceId: string = randomUUID()
+  readonly uid: number = typeof process.getuid === 'function' ? process.getuid() : -1
+  private readonly authToken: string
+  private readonly serverHome: string | undefined
   private shuttingDown = false
   private boundPort: number | undefined
 
   constructor(private readonly opts: CwbServerOptions = {}) {
+    this.authToken = opts.authToken !== undefined && opts.authToken.length > 0 ? opts.authToken : generateAuthToken()
+    this.serverHome = opts.serverHome
     this.config = new ConfigStore(opts.configPath)
     this.notifyHome = opts.notifyHome ?? process.env['HOME'] ?? '/root'
     const baseLog = opts.log ?? defaultLog
     // server.log 帧通道（契约 server→client 帧之一）：本地 stderr 镜像之外，
     // 同步把元数据日志推给在线客户端（S4 桥接为 RemoteServerLog EVENT）。
-    // 8.1=A：仅元数据——所有经此的消息只含生命周期事件描述，不含终端内容。
+    // 8.1=A：仅元数据——所有经此的消息只含生命周期事件描述，不含终端内容与 token。
     this.log = (level, message) => {
-      baseLog(level, message)
+      const safe = redactSecret(message, this.authToken)
+      baseLog(level, safe)
       for (const ws of this.wss?.clients ?? []) {
-        this.send(ws, { type: 'server.log', level, message })
+        this.send(ws, { type: 'server.log', level, message: safe })
       }
     }
     this.proxy = createRemoteProxy({
@@ -193,12 +215,43 @@ export class CwbServer {
         this.handleHookPost(req, res)
         return
       }
-      // WS 升级由 wss 接管；这里兜非升级 HTTP（本机健康探活最小应答）
+      // WS 升级由 http 'upgrade' 鉴权后转交 wss；这里兜非升级 HTTP（健康探活需鉴权）
+      if (!timingSafeTokenEqual(extractAuthToken(req), this.authToken)) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end('{"ok":false}\n')
+        return
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(`{"ok":true,"server":"cwb-server","version":"${VERSION}"}\n`)
+      res.end(
+        `${JSON.stringify({
+          ok: true,
+          server: 'cwb-server',
+          version: VERSION,
+          uid: this.uid,
+          pid: process.pid,
+          instanceId: this.instanceId
+        })}\n`
+      )
     })
-    this.wss = new WebSocketServer({ server: this.http })
+    // v0.3.0：强制在 HTTP upgrade 阶段鉴权，未鉴权 socket 永不进入 this.wss.clients
+    this.wss = new WebSocketServer({ noServer: true })
+    this.http.on('upgrade', (req, socket, head) => {
+      if (!timingSafeTokenEqual(extractAuthToken(req), this.authToken)) {
+        this.log('warn', 'ws upgrade rejected (unauthorized)')
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.wss.emit('connection', ws, req)
+      })
+    })
     this.wss.on('connection', (ws) => this.handleConnection(ws))
+  }
+
+  /** 当前实例鉴权 token（仅进程内与测试访问，严禁输出到日志/协议帧） */
+  get token(): string {
+    return this.authToken
   }
 
   /**
@@ -210,6 +263,13 @@ export class CwbServer {
     req: import('node:http').IncomingMessage,
     res: import('node:http').ServerResponse
   ): void {
+    // v0.3.0 同机多用户隔离：hook 必须携带有效 token；校验失败返回 200 空体并静默丢弃（不触发 CLI 重试）
+    if (!timingSafeTokenEqual(extractAuthToken(req), this.authToken)) {
+      this.log('warn', 'hook rejected (unauthorized)')
+      res.statusCode = 200
+      res.end()
+      return
+    }
     const url = req.url ?? ''
     const event = url.slice('/hook/'.length).split('?')[0] ?? ''
     let query: URLSearchParams
@@ -368,6 +428,7 @@ export class CwbServer {
     this.answerConfig = cfg
 
     if (!cfg.enabled) {
+      this.lastAnswerPortConflict = undefined
       if (prev?.enabled === true || this.answerPage !== undefined || this.tunnel !== undefined) {
         // 关闭手机答复：先释放全部挂起（claude 立即回落 TUI），再停隧道/页面
         const released = this.answer.cancelAll('system')
@@ -385,6 +446,7 @@ export class CwbServer {
 
     // 端口变更 → 页面与隧道一起重启（cloudflared 目标端口固定）
     if (this.answerPage !== undefined && prev !== undefined && prev.pagePort !== cfg.pagePort) {
+      this.lastAnswerPortConflict = undefined
       this.tunnel?.stop()
       this.tunnel = undefined
       await this.answerPage.stop()
@@ -400,8 +462,24 @@ export class CwbServer {
         onStop: (taskId) => this.stopTaskFromPhone(taskId),
         log: (level, message) => this.log(level, message)
       })
-      await page.start()
-      this.answerPage = page
+      try {
+        await page.start()
+        this.lastAnswerPortConflict = undefined
+        this.answerPage = page
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'EADDRINUSE' && cfg.pagePort > 0) {
+          if (this.lastAnswerPortConflict !== cfg.pagePort) {
+            this.lastAnswerPortConflict = cfg.pagePort
+            this.log(
+              'warn',
+              `answer page port ${cfg.pagePort} already in use (may belong to another user instance); change pagePort or set 0`
+            )
+          }
+          return
+        }
+        throw err
+      }
     }
 
     if (this.tunnel === undefined) {
@@ -466,10 +544,10 @@ export class CwbServer {
     for (const ws of this.wss?.clients ?? []) this.send(ws, frame)
   }
 
-  /** 监听（返回实际端口——port=0 时为 OS 动态分配） */
+  /** 监听（返回实际端口——默认 port=0 由 OS 动态分配） */
   async start(): Promise<{ port: number; host: string }> {
     const host = this.opts.host ?? DEFAULT_HOST
-    const port = this.opts.port ?? DEFAULT_PORT
+    const port = this.opts.port ?? 0
     if (this.boundPort !== undefined) return { port: this.boundPort, host }
     const bound = await new Promise<number>((resolve, reject) => {
       this.http.once('error', reject)
@@ -479,6 +557,17 @@ export class CwbServer {
       })
     })
     this.boundPort = bound
+    if (this.serverHome !== undefined) {
+      writeRuntimeFile(this.serverHome, {
+        port: bound,
+        token: this.authToken,
+        uid: this.uid,
+        pid: process.pid,
+        version: VERSION,
+        instanceId: this.instanceId,
+        startedAt: new Date().toISOString()
+      })
+    }
     this.log('info', `listening on ${host}:${bound}`)
     return { port: bound, host }
   }
@@ -568,6 +657,9 @@ export class CwbServer {
       new Promise<void>((resolve) => this.http.close(() => resolve())),
       new Promise<void>((resolve) => setTimeout(resolve, 2000))
     ])
+    if (this.serverHome !== undefined) {
+      removeRuntimeFileIfOwned(this.serverHome, this.instanceId, process.pid)
+    }
     this.log('info', `shutdown complete (${reason})`)
   }
 }
@@ -713,8 +805,17 @@ function defaultLog(level: 'info' | 'warn' | 'error', message: string): void {
   process.stderr.write(`[cwb-server:${level} ${new Date().toISOString()}] ${message}\n`)
 }
 
-/** 错误脱敏：只留 message 首段（无堆栈、无多行） */
+/** 错误脱敏：只留 message 首段（无堆栈、无多行、剥离潜在 token query） */
 function sanitizeError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err)
-  return message.split('\n', 1)[0]!.slice(0, 300)
+  return message.split('\n', 1)[0]!.replace(/([?&]k=)[^\s&'"]+/gi, '$1[REDACTED]').slice(0, 300)
+}
+
+/** 日志脱敏：替换实例 token 原文与 ?k= 查询参数 */
+function redactSecret(text: string, token: string): string {
+  let out = text.replace(/([?&]k=)[^\s&'"]+/gi, '$1[REDACTED]')
+  if (token.length > 0 && out.includes(token)) {
+    out = out.split(token).join('[REDACTED]')
+  }
+  return out
 }

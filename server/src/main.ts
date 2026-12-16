@@ -10,7 +10,8 @@
  * frames.ts；远程代理见 proxy-core.ts；契约=src/shared/remote-protocol.ts
  * （server/src/shared/ 同步副本，tools/sync-protocol.mjs 校验一致）。
  */
-import { CwbServer, DEFAULT_PORT, VERSION } from './cwb-server'
+import { CwbServer, VERSION } from './cwb-server'
+import { defaultServerHome } from './runtime-file'
 
 function parsePort(argv: string[]): number | undefined {
   for (let i = 2; i < argv.length; i++) {
@@ -33,11 +34,13 @@ function parsePort(argv: string[]): number | undefined {
 }
 
 async function main(): Promise<void> {
-  const port = parsePort(process.argv) ?? DEFAULT_PORT
-  const server = new CwbServer({ port })
+  // v0.3.0 同机多用户隔离：默认 --port 0 动态分配端口，实际端口与 token 写入 runtime.json
+  const port = parsePort(process.argv) ?? 0
+  const server = new CwbServer({ port, serverHome: defaultServerHome() })
   const bound = await server.start()
   // v2.2.0 手机答复通道：answer.enabled 时自动起应答页 + Cloudflare 隧道（10s 配置轮询）
   server.startAnswerChannel()
+  // stdout 启动行不含 token（仅元数据）
   process.stdout.write(
     `${JSON.stringify({ event: 'listening', port: bound.port, host: bound.host, version: VERSION })}\n`
   )

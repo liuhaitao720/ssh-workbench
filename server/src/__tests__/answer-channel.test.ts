@@ -72,7 +72,9 @@ describe('v2.2.0 手机答复通道：配置轮询启停', () => {
   it('关闭 enabled → 全部挂起空响应释放 + 页面停止', async () => {
     // 模拟隧道就绪（生产由 cloudflared 输出置位）
     server.answer.setSurface('https://test.trycloudflare.com')
-    const resP = fetch(`http://127.0.0.1:${port}/hook/PermissionRequest?t=t-ch&e=1`, {
+    const resP = fetch(
+      `http://127.0.0.1:${port}/hook/PermissionRequest?t=t-ch&e=1&k=${encodeURIComponent(server.token)}`,
+      {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ tool_name: 'Bash' })

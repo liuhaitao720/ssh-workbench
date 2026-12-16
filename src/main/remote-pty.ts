@@ -12,11 +12,12 @@ import type { PtyBackend, PtyBackendCallbacks } from './pty-backend'
 import type { ConnectionManager } from './ssh/connection-manager'
 import {
   ServerClient,
-  CWB_SERVER_PORT,
   NEED_SERVER_INSTALL_TOKEN,
   type ServerClientEvents,
+  type ServerEndpointInfo,
   type ServerTransport
 } from './server-client'
+import { resolveServerEndpoint, type ServerEndpoint } from './server-installer'
 
 /**
  * 远程 PTY 后端（S4，PtyBackend 的 Remote 实现）+ 多连接枢纽（RemotePtyHub）。
@@ -150,6 +151,10 @@ export interface RemotePtyManagerOptions {
    * 成功（调用方应重试连接）；未提供=维持 needInstall 上抛（测试替身/旧装配）。
    */
   autoStartServer?: () => Promise<boolean>
+  /** v0.3.0 动态端点解析器（hub 注入：读远端 runtime.json 并带 per-connection 缓存） */
+  resolveEndpoint?: (forceRefresh?: boolean) => Promise<ServerEndpointInfo | undefined>
+  /** v0.3.0 端点缓存失效通知（断连/autoStart 成功后清缓存，确保重连重读 runtime.json） */
+  onEndpointInvalidate?: () => void
 }
 
 export class RemotePtyManager implements PtyBackend {
@@ -363,9 +368,9 @@ export class RemotePtyManager implements PtyBackend {
         ? { onAnswerState: (s: AnswerStateView) => this.opts.answer!.onState!(s) }
         : {}),
       onClosed: () => {
-        // WS 断开（server 主动/网络）：标记 detached——重连由 ConnectionManager
-        // 状态机驱动（scheduleReconcile），注册表保留维持 running 语义
+        // WS 断开（server 主动/网络）：标记 detached + 失效端点缓存（重连时重读 runtime.json）
         for (const entry of this.tasks.values()) entry.attached = false
+        this.opts.onEndpointInvalidate?.()
       }
     }
   }
@@ -397,6 +402,12 @@ export class RemotePtyManager implements PtyBackend {
             connectionId: this.opts.connectionId,
             connection: this.opts.connection,
             ...events,
+            ...(this.opts.resolveEndpoint !== undefined
+              ? { resolveEndpoint: this.opts.resolveEndpoint }
+              : {
+                  resolveEndpoint: () =>
+                    resolveServerEndpoint(this.opts.connection, this.opts.connectionId)
+                }),
             ...(this.opts.connectTimeoutMs !== undefined
               ? { connectTimeoutMs: this.opts.connectTimeoutMs }
               : {}),
@@ -423,6 +434,7 @@ export class RemotePtyManager implements PtyBackend {
       }
       const started = await this.autoStartInFlight
       if (!started) throw err
+      this.opts.onEndpointInvalidate?.()
       await this.transport.connect()
     }
     return this.transport
@@ -652,6 +664,8 @@ export interface RemotePtyHubOptions {
   autoStartServer?: (connectionId: string) => Promise<boolean>
   /** v2.2.0 手机答复帧回调（带 connectionId——ipc 转 renderer 与本地挂起链） */
   answer?: RemoteAnswerHubCallbacks
+  /** v0.3.0 默认远端 serverHome 覆写（测试/smoke 注入；缺省 ~/.cwb-server） */
+  serverHome?: string
 }
 
 /** v2.2.0 手机答复帧回调（hub 面：首参 connectionId） */
@@ -707,9 +721,48 @@ export class RemotePtyHub {
   private readonly serverCaps = new Map<string, ServerCapabilities>()
   /** 能力探测并发去重（同连接多事件同时触发只发一次帧） */
   private readonly serverCapsInFlight = new Map<string, Promise<ServerCapabilities | null>>()
+  /** v0.3.0 per-connection 服务端端点缓存（port + token；断连/401/安装升级后失效重读） */
+  private readonly endpoints = new Map<string, ServerEndpoint>()
+  /** v0.3.0 per-connection 自定义 serverHome（smoke / L3 测试注入） */
+  private readonly serverHomes = new Map<string, string>()
 
   constructor(opts: RemotePtyHubOptions) {
     this.opts = opts
+  }
+
+  /** v0.3.0 设置/清除某连接的自定义 serverHome（供 smoke / L3 测试覆写 runtime.json 路径） */
+  setServerHome(connectionId: string, serverHome: string | undefined): void {
+    if (serverHome === undefined) this.serverHomes.delete(connectionId)
+    else this.serverHomes.set(connectionId, serverHome)
+    this.invalidateEndpoint(connectionId)
+  }
+
+  /** v0.3.0 失效连接端点与能力缓存（安装/升级/自动拉起/断连后调用） */
+  invalidateEndpoint(connectionId: string): void {
+    this.endpoints.delete(connectionId)
+    this.serverVersions.delete(connectionId)
+    this.serverCaps.delete(connectionId)
+  }
+
+  /** v0.3.0 解析（并缓存）连接对应的 cwb-server 端点（无 runtime.json 返回 undefined） */
+  async resolveEndpointFor(connectionId: string, forceRefresh = false): Promise<ServerEndpoint | undefined> {
+    if (!forceRefresh) {
+      const cached = this.endpoints.get(connectionId)
+      if (cached !== undefined) return cached
+    }
+    const home = this.serverHomes.get(connectionId) ?? this.opts.serverHome
+    const ep = await resolveServerEndpoint(this.opts.connection, connectionId, home)
+    if (ep !== undefined) {
+      const prev = this.endpoints.get(connectionId)
+      if (prev !== undefined && prev.version !== ep.version) {
+        this.serverVersions.delete(connectionId)
+        this.serverCaps.delete(connectionId)
+      }
+      this.endpoints.set(connectionId, ep)
+    } else {
+      this.endpoints.delete(connectionId)
+    }
+    return ep
   }
 
   /** per-connection 懒建（Stub 注入下未触远程路径则零副作用） */
@@ -751,7 +804,9 @@ export class RemotePtyHub {
         // v2.2.0：手机答复帧回调绑定本连接 id
         ...(this.opts.answer !== undefined
           ? { answer: this.bindAnswerCallbacks(connectionId) }
-          : {})
+          : {}),
+        resolveEndpoint: (forceRefresh) => this.resolveEndpointFor(connectionId, forceRefresh),
+        onEndpointInvalidate: () => this.invalidateEndpoint(connectionId)
       })
       this.managers.set(connectionId, m)
     }
@@ -828,16 +883,23 @@ export class RemotePtyHub {
    * 每连接一个口（S2 重连自动重放注册）；绑定失败（VM 侧占用）换口重试。
    */
   /**
-   * v2.0.2 hooks URL 基址（推送服务器侧化）：server ≥0.1.1 → server 本机 HTTP 口
-   * （claude 直 POST 到 VM 侧 server——客户端离线不再 ECONNREFUSED）；旧 server →
-   * 回退 SSH forwardIn 转发口（原行为）。版本查询失败也回退（保守）。
+   * v0.3.0 hooks URL 基址（同机多用户隔离）：
+   * 1) 优先从 runtime.json 端点取动态口 http://127.0.0.1:<endpoint.port>；
+   * 2) 无 runtime.json 时（测试替身或未升级场景）回退 SSH forwardIn 转发口，绝不硬编码 17717。
    */
   async hookUrlBaseFor(connectionId: string): Promise<string> {
     const version = await this.serverVersionOf(connectionId)
     if (version !== null && versionAtLeast(version, SERVER_HOOK_MIN_VERSION)) {
-      return `http://127.0.0.1:${CWB_SERVER_PORT}`
+      const ep = await this.resolveEndpointFor(connectionId)
+      if (ep !== undefined) return `http://127.0.0.1:${ep.port}`
     }
     return `http://127.0.0.1:${await this.hookPortFor(connectionId)}`
+  }
+
+  /** v0.3.0 hooks 鉴权查询参数（`&k=<token>`；无 runtime.json 端点时返回 undefined） */
+  async hookAuthQueryFor(connectionId: string): Promise<string | undefined> {
+    const ep = await this.resolveEndpointFor(connectionId)
+    return ep !== undefined ? `&k=${encodeURIComponent(ep.token)}` : undefined
   }
 
   /** server ≥0.1.1=webhook 由 server 侧推送（客户端不再重复推远程任务） */

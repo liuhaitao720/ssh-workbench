@@ -125,7 +125,17 @@ const CHECK_CLAUDE = `bash -ic 'command -v claude && claude --version'`
 const CHECK_NODE = `bash -ic 'command -v node && node --version'`
 /** S5 起自检 server 项真实探活（probeServerVersion 的 /dev/tcp 回环 GET）——mock 应答健康体 */
 const SERVER_PROBE_OK: ExecScript = {
-  out: 'HTTP/1.0 200 OK\r\n\r\n{"ok":true,"server":"cwb-server","version":"0.1.0"}'
+  out: 'HTTP/1.0 200 OK\r\n\r\n{"ok":true,"server":"cwb-server","version":"0.1.0","uid":1000,"pid":12345}'
+}
+const SERVER_RUNTIME_OK: ExecScript = {
+  out: JSON.stringify({
+    port: 41237,
+    token: 'mock-token-0123456789abcdef',
+    uid: 1000,
+    pid: 12345,
+    version: '0.1.0',
+    instanceId: 'mock-inst'
+  })
 }
 const SELF_CHECK_EXEC_OK: Record<string, { out?: string; err?: string; code?: number }> = {
   [CHECK_CLAUDE]: { out: '/home/vm/.nvm/versions/node/v22.14.0/bin/claude\n1.0.72 (Claude Code)\n' },
@@ -221,10 +231,18 @@ async function startMockSshd(opts: {
         })
         session.on('exec', (acceptExec, _reject, info) => {
           const stream = acceptExec()
-          // S5：server 探活命令（bash -c 'exec 3<>/dev/tcp/...'）按子串命中健康应答
+          // v0.3.0：server 自检（HOME / runtime.json / id -u / /dev/tcp Bearer 探活）
           const script =
             opts.exec?.[info.command] ??
-            (info.command.includes('/dev/tcp/') ? SERVER_PROBE_OK : undefined)
+            (info.command === 'printf %s "$HOME"'
+              ? { out: '/home/vmuser' }
+              : info.command === 'id -u'
+                ? { out: '1000\n' }
+                : info.command.includes('runtime.json') && info.command.startsWith('cat ')
+                  ? SERVER_RUNTIME_OK
+                  : info.command.includes('/dev/tcp/')
+                    ? SERVER_PROBE_OK
+                    : undefined)
           if (script?.err !== undefined) stream.stderr.write(script.err)
           if (script?.out !== undefined) stream.write(script.out)
           stream.exit(script === undefined ? 127 : (script.code ?? 0)) // 未知命令=127（自检 missing 路径）
@@ -1329,27 +1347,12 @@ describe('L2.5 S2 装配（createAppContext 注入 Real 栈 / broadcast 到 EVEN
     expect(test1.checks?.find((c) => c.id === 'server')?.detail).toBe('0.1.0')
 
     // Connect：真实状态机 → connecting/connected 经 EVENT 面到达（A2 全链）。
-    // S4：SSH 连通后连接流程做 cwb-server 健康检查（WS+ping）——mock sshd 无
-    // server 监听 17717 → needInstall token 错误上抛（S6 安装弹窗触发源）；
+    // v0.3.0：连接流程按 runtime.json 动态口（41237）建 WS，不再连固定 17717——mock sshd
+    // 无真实 server 监听 41237 → 必抛 needInstall token（即使宿主机 17717 有旧实例也不误连）；
     // SSH 层状态机不受影响（仍 connected——SFTP/注册等非 server 用途可用）。
-    // 环境自适应（v1.5.4）：真实 cwb-server 若在本机 17717 运行（Windows 实测
-    // 装过的存活实例——mock sshd 的 forwardOut 拨真实 TCP 即连上真 server），
-    // 健康检查通过 → Connect resolve；无 server 环境才断言 needInstall 拒绝。
-    const serverPortOpen = await new Promise<boolean>((resolve) => {
-      const sock = tcpConnect(17717, '127.0.0.1')
-      sock.once('connect', () => {
-        sock.destroy()
-        resolve(true)
-      })
-      sock.once('error', () => resolve(false))
-    })
-    if (serverPortOpen) {
-      await invoke(IpcChannels.ConnectionsConnect, saved.id)
-    } else {
-      await expect(invoke(IpcChannels.ConnectionsConnect, saved.id)).rejects.toThrow(
-        /need-server-install/
-      )
-    }
+    await expect(invoke(IpcChannels.ConnectionsConnect, saved.id)).rejects.toThrow(
+      /need-server-install/
+    )
     expect(stack.getState(saved.id)).toBe('connected')
     const states = h.sentEvents
       .filter(([c]) => c === IpcChannels.ConnectionStateChanged)

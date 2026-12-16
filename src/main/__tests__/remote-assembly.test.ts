@@ -106,6 +106,7 @@ async function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
 interface ServerProc {
   proc: ChildProcess
   port: number
+  serverHome: string
   stop: () => Promise<void>
 }
 
@@ -145,6 +146,7 @@ async function bootServer(): Promise<ServerProc> {
   return {
     proc,
     port,
+    serverHome: home,
     stop: async () => {
       if (proc.exitCode === null) {
         proc.kill('SIGTERM')
@@ -180,6 +182,19 @@ class DirectMockConnection {
       disconnect: async () => {},
       getState: () => 'connected' as const,
       exec: async (_id: string, command: string): Promise<SshExecResult> => {
+        if (command === 'printf %s "$HOME"') {
+          return { code: 0, stdout: this.vmHome, stderr: '' }
+        }
+        if (command.startsWith('cat ') && command.includes('runtime.json') && serverPortRef.serverHome !== '') {
+          try {
+            return { code: 0, stdout: readFileSync(join(serverPortRef.serverHome, 'runtime.json'), 'utf8'), stderr: '' }
+          } catch {
+            return { code: 1, stdout: '', stderr: '' }
+          }
+        }
+        if (command.startsWith('chmod 600 ')) {
+          return { code: 0, stdout: '', stderr: '' }
+        }
         if (command.includes('mkdir -p') && command.includes('.cwb-server/task-settings')) {
           mkdirSync(join(this.vmHome, '.cwb-server', 'task-settings'), { recursive: true })
           return { code: 0, stdout: `${this.vmHome}\n`, stderr: '' }
@@ -208,8 +223,8 @@ class DirectMockConnection {
   }
 }
 
-/** server 端口注入缝（bootServer 后回填；DirectMockConnection 闭包读取） */
-const serverPortRef = { port: 0 }
+/** server 端口与 runtime 目录注入缝（bootServer 后回填；DirectMockConnection 闭包读取） */
+const serverPortRef = { port: 0, serverHome: '' }
 
 let serverProc: ServerProc | null = null
 afterAll(async () => {
@@ -278,6 +293,7 @@ describe('S4 L2.5 A1/A5：真实 cwb-server + ServerClient 直连装配', () => 
   it('A1 ctx.createTask（远程项目）→ 真实 spawn → PtyData 回流 renderer 通道面 → exit 落 exited', { timeout: 60_000 }, async () => {
     serverProc = await bootServer()
     serverPortRef.port = serverProc.port
+    serverPortRef.serverHome = serverProc.serverHome
 
     // 测试 shim：1s 后输出 A1-OK + 实际 argv（证明 --settings 远端路径随 argv 下发）再退出
     const runDir = join(newTempDir(), 'cwb-pty-run')
@@ -304,9 +320,9 @@ describe('S4 L2.5 A1/A5：真实 cwb-server + ServerClient 直连装配', () => 
     expect(task.status).toBe('running')
     expect(task.cwd).toBe(runDir) // 远端工作目录（VM Linux 路径字符串）
 
-    // 隧道锚点：forwardOut 目标=固定 127.0.0.1:17717（协议约定）
+    // 隧道锚点：v0.3.0 动态端口（从 runtime.json 读取，不再固定 17717）
     await waitFor(() => mockConn.forwardOutCalls.length > 0, 5_000, 'forwardOut called')
-    expect(mockConn.forwardOutCalls[0]).toEqual({ host: '127.0.0.1', port: 17_717 })
+    expect(mockConn.forwardOutCalls[0]).toEqual({ host: '127.0.0.1', port: serverProc.port })
 
     // v2.0.2 推送服务器侧化：server ≥0.1.1 → hooks 直 POST server 本机口，
     // 不再接 SSH forwardIn（客户端离线不 ECONNREFUSED）
@@ -317,14 +333,15 @@ describe('S4 L2.5 A1/A5：真实 cwb-server + ServerClient 直连装配', () => 
     const bytes = ptyBytes(task.id)
     expect(Buffer.byteLength(bytes, 'utf8')).toBeGreaterThan(0)
 
-    // settings 全链断言：SFTP 写远端 + URL base=server 本机口（17717）+ epoch 顺序（e=1）
+    // settings 全链断言：SFTP 写远端 + URL base=动态 server 本机口 + &k=<token> + epoch 顺序（e=1）
+    const rt = JSON.parse(readFileSync(join(serverProc.serverHome, 'runtime.json'), 'utf8')) as { token: string }
     const settingsPath = `${vmHome}/.cwb-server/task-settings/${task.id}.json`
     const content = mockConn.remoteFiles.get(settingsPath)
     expect(content).toBeDefined()
     const urls = Array.from((JSON.parse(content!) as { hooks: Record<string, unknown> }).hooks[
       'Stop'
     ] as Array<{ hooks: Array<{ url: string }> }>)[0]!.hooks[0]!.url
-    expect(urls).toBe(`http://127.0.0.1:17717/hook/Stop?e=1&t=${task.id}`)
+    expect(urls).toBe(`http://127.0.0.1:${serverProc.port}/hook/Stop?e=1&t=${task.id}&k=${encodeURIComponent(rt.token)}`)
     // argv 携带 --settings <远端路径>（shim 回显取证）
     await waitFor(() => ptyBytes(task.id).includes(settingsPath), 10_000, 'argv echoes settings path')
 

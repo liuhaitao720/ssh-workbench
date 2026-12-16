@@ -591,24 +591,51 @@ describe('S5 L2：checkClaudeUpdateRemote / self-check server 项接线', () => 
     rmSync(work, { recursive: true, force: true })
   })
 
-  it('runSelfCheck server 项：probeServerVersion 映射——ok:true→ok+版本；探活不通→missing（不阻断）', async () => {
-    const health = 'HTTP/1.0 200 OK\r\n\r\n{"ok":true,"server":"cwb-server","version":"0.1.0"}'
+  it('runSelfCheck server 项：动态端口 runtime.json + uid 归属探活——ok:true→ok+版本；缺失/uid不符→missing（不阻断）', async () => {
+    const rt = JSON.stringify({
+      port: 41237,
+      token: 'selfcheck-token-0123456789abcdef',
+      uid: 1001,
+      pid: 23456,
+      version: '0.3.0',
+      instanceId: 'inst-1'
+    })
+    const health = 'HTTP/1.0 200 OK\r\n\r\n{"ok":true,"server":"cwb-server","version":"0.3.0","uid":1001,"pid":23456}'
     const okItems = await runSelfCheck(async (command) => {
       if (command.includes('command -v claude')) {
         return { code: 0, stdout: '/nvm/claude\n2.1.321 (Claude Code)\n', stderr: 'bash: no job control\n' }
       }
       if (command.includes('command -v node')) return { code: 0, stdout: 'v22.14.0\n', stderr: '' }
-      if (command.includes('/dev/tcp/')) return { code: 0, stdout: health, stderr: '' }
+      if (command === 'printf %s "$HOME"') return { code: 0, stdout: '/home/u1', stderr: '' }
+      if (command === 'id -u') return { code: 0, stdout: '1001\n', stderr: '' }
+      if (command.startsWith('cat ') && command.includes('runtime.json')) return { code: 0, stdout: rt, stderr: '' }
+      if (command.includes('/dev/tcp/127.0.0.1/41237')) {
+        // 安全断言：探活命令绝不含 token 原文
+        expect(command).not.toContain('selfcheck-token-0123456789abcdef')
+        return { code: 0, stdout: health, stderr: '' }
+      }
       return { code: 127, stdout: '', stderr: '' }
     })
-    expect(okItems.find((i) => i.id === 'server')).toEqual({ id: 'server', status: 'ok', detail: '0.1.0' })
+    expect(okItems.find((i) => i.id === 'server')).toEqual({ id: 'server', status: 'ok', detail: '0.3.0' })
+
+    // uid 不一致 → 绝不认领，返回 missing
+    const mismatchItems = await runSelfCheck(async (command) => {
+      if (command.includes('command -v claude')) return { code: 0, stdout: '2.1.321 (Claude Code)\n', stderr: '' }
+      if (command.includes('command -v node')) return { code: 0, stdout: 'v22.14.0\n', stderr: '' }
+      if (command === 'printf %s "$HOME"') return { code: 0, stdout: '/home/u2', stderr: '' }
+      if (command === 'id -u') return { code: 0, stdout: '1002\n', stderr: '' }
+      if (command.startsWith('cat ') && command.includes('runtime.json')) return { code: 0, stdout: rt, stderr: '' }
+      if (command.includes('/dev/tcp/127.0.0.1/41237')) return { code: 0, stdout: health, stderr: '' }
+      return { code: 127, stdout: '', stderr: '' }
+    })
+    expect(mismatchItems.find((i) => i.id === 'server')?.status).toBe('missing')
 
     const missItems = await runSelfCheck(async (command) => {
       if (command.includes('command -v claude')) {
         return { code: 0, stdout: '2.1.321 (Claude Code)\n', stderr: '' }
       }
       if (command.includes('command -v node')) return { code: 0, stdout: 'v22.14.0\n', stderr: '' }
-      return { code: 1, stdout: '', stderr: '' } // /dev/tcp 探测失败（server 未监听）
+      return { code: 1, stdout: '', stderr: '' }
     })
     expect(missItems.find((i) => i.id === 'server')?.status).toBe('missing')
     expect(['claude', 'node'].every((id) => missItems.find((i) => i.id === id)?.status === 'ok')).toBe(true)

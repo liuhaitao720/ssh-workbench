@@ -51,7 +51,6 @@ import { createSshConnectionStack } from './ssh'
 import { ConnectionError } from './ssh/errors'
 import { ConnectionsStore, parseConnectionInput } from './connections-store'
 import {
-  DEFAULT_SERVER_PORT,
   ensureServer,
   resolveLocalServerPackage
 } from './server-installer'
@@ -1171,7 +1170,6 @@ async function runSmokeRemoteA(ctx: AppContext, sink: PtyByteSink): Promise<void
   const serverHome = join(rsWorkDir(), 'server-home')
   const installOpts = {
     serverHome,
-    port: DEFAULT_SERVER_PORT,
     healthAttempts: 8,
     healthIntervalMs: 3_000,
     localPackage: pkg,
@@ -1187,6 +1185,7 @@ async function runSmokeRemoteA(ctx: AppContext, sink: PtyByteSink): Promise<void
   const install = await ensureServer(ctx.connection, cid, { ...installOpts, mode: 'install' })
   if (!install.ok) smokeFail(`server 安装失败: ${JSON.stringify(install)}`)
   console.log(`[smoke-remote] ensureServer install → ${JSON.stringify(install)}（tgz=release/server-dist 现产物）`)
+  ctx.remotePty.setServerHome(cid, serverHome)
   await ctx.remotePty.ensureConnected(cid)
   console.log('[smoke-remote] server WS 隧道 + 协议 ping 通过（ensureConnected）')
 
@@ -1204,20 +1203,22 @@ async function runSmokeRemoteA(ctx: AppContext, sink: PtyByteSink): Promise<void
   console.log(`[smoke-remote] task created: ${task.id}（真实 claude @ ${task.cwd}）`)
   await sink.waitForBytes(task.id, 1, WAIT_DATA_MS)
   console.log(`[smoke-remote] PTY 首字节已回流（累计 ${Buffer.byteLength(sink.bytes(task.id), 'utf8')}B）`)
-  const hookPort = await ctx.remotePty.hookPortFor(cid)
+  const ep = await ctx.remotePty.resolveEndpointFor(cid)
+  const hookPort = ep?.port ?? (await ctx.remotePty.hookPortFor(cid))
+  const authSuffix = ep !== undefined ? `&k=${encodeURIComponent(ep.token)}` : ''
   const settingsCat = await ctx.connection.exec(
     cid,
     `cat "$HOME/.cwb-server/task-settings/${task.id}.json"`
   )
-  const expectedUrl = `http://127.0.0.1:${hookPort}/hook/PermissionRequest?e=1&t=${task.id}`
+  const expectedUrl = `http://127.0.0.1:${hookPort}/hook/PermissionRequest?e=1&t=${task.id}${authSuffix}`
   if (!settingsCat.stdout.includes(expectedUrl)) {
     smokeFail(`远端 settings 缺 hooks URL（期望含 ${expectedUrl}）: ${settingsCat.stdout.slice(0, 300)}`)
   }
-  console.log(`[smoke-remote] --settings hooks 已落 VM（URL base=forwardIn:${hookPort}）`)
+  console.log(`[smoke-remote] --settings hooks 已落 VM（URL base=127.0.0.1:${hookPort}）`)
 
-  // 5) PermissionRequest 事件回流断言 awaiting（VM 侧→forwardIn 隧道→接收端→裁决）
+  // 5) PermissionRequest 事件回流断言 awaiting（VM 侧→server→接收端→裁决）
   const post = await fetch(
-    `http://127.0.0.1:${hookPort}/hook/PermissionRequest?e=1&t=${task.id}`,
+    `http://127.0.0.1:${hookPort}/hook/PermissionRequest?e=1&t=${task.id}${authSuffix}`,
     { method: 'POST', body: '{}' }
   )
   console.log(`[smoke-remote] VM 侧 PermissionRequest POST → HTTP ${post.status}`)

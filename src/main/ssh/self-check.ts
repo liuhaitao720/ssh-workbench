@@ -1,5 +1,5 @@
 import type { SshExecResult } from './connection-manager'
-import { probeServerVersion, type ServerInstallTransport } from '../server-installer'
+import { probeOwnedServer, type ServerInstallTransport } from '../server-installer'
 
 /**
  * S2 只读自检（2.1=A）：连接成功后 exec 探测 sshd/claude/node/cwb-server 四项。
@@ -52,17 +52,16 @@ export async function runSelfCheck(
   if (opts?.agents?.includes('codebuddy') === true) {
     items.push(await checkCommand('codebuddy', exec))
   }
-  // server 项（S7 probeServerVersion 就绪——S5 接线）：真实协议探活
-  // （bash /dev/tcp 回环 GET /，O6 健康=加载 node-pty 的 server 应答 {ok,version}）。
-  // ok:true → ok+版本；探活不通 → missing（不阻断——安装确认弹窗语义归 S4/S7）。
-  // transport 适配：probeServerVersion 仅消费 exec；sftp 为接口必填项，此路径不可达。
+  // server 项（v0.3.0 同机多用户隔离）：读当前用户的 runtime.json → 远端脚本内读 token
+  // 走 Bearer 探活 → 校验 uid === id -u；绝不认领匿名 17717 或他人实例。
+  // transport 适配：probeOwnedServer 仅消费 exec；sftp 为接口必填项，此路径不可达。
   const transport: ServerInstallTransport = {
     exec: async (_connectionId, command) => exec(command),
     sftp: async () => {
       throw new Error('self-check server probe does not use sftp')
     }
   }
-  const probe = await probeServerVersion(transport, '')
+  const probe = await probeOwnedServer(transport, '')
   items.push(
     probe.ok
       ? { id: 'server', status: 'ok', detail: probe.version }

@@ -89,11 +89,39 @@ export interface ServerTransport {
   close(): void
 }
 
+export interface ServerEndpointInfo {
+  port: number
+  token: string
+}
+
 export interface ServerClientOptions extends ServerClientEvents {
   connectionId: string
   connection: ConnectionManager
+  /** v0.3.0 动态端点解析器（读远端 runtime.json；forceRefresh=true 时强制跳过缓存重读） */
+  resolveEndpoint?: (forceRefresh?: boolean) => Promise<ServerEndpointInfo | undefined>
+  /** 显式远端端口与 token（单测/直连用；与 resolveEndpoint 二选一） */
+  remotePort?: number
+  token?: string
   connectTimeoutMs?: number
   requestTimeoutMs?: number
+}
+
+/** 脱敏：剥离错误消息中可能出现的 token 原文与 ?k= 查询参数 */
+export function redactToken(text: string, token?: string): string {
+  let out = text.replace(/([?&]k=)[^\s&'"]+/gi, '$1[REDACTED]')
+  if (token !== undefined && token.length > 0 && out.includes(token)) {
+    out = out.split(token).join('[REDACTED]')
+  }
+  return out
+}
+
+function isUnauthorizedWsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /Unexpected server response:\s*401\b/i.test(msg)
+}
+
+export function authFailedError(): Error {
+  return new Error('cwb-server authentication failed (HTTP 401) — instance token rejected')
 }
 
 interface Pending {
@@ -118,16 +146,58 @@ export class ServerClient implements ServerTransport {
 
   async connect(): Promise<void> {
     if (this.isConnected) return
-    // 1) 隧道：本机 127.0.0.1 随机口 → VM 127.0.0.1:17717（forwardOut 内含懒连接——
+    const endpoint = await this.obtainEndpoint(false)
+    if (endpoint === undefined) {
+      throw needInstallError('runtime.json missing — cwb-server not running or needs upgrade')
+    }
+    try {
+      await this.openOverTunnel(endpoint)
+    } catch (err) {
+      // v0.3.0：401 刷新重试闭环（例如本用户 server 重启换口、旧口恰被同机其他用户占用）
+      if (isUnauthorizedWsError(err) && this.opts.resolveEndpoint !== undefined) {
+        const fresh = await this.opts.resolveEndpoint(true)
+        if (fresh === undefined) {
+          throw needInstallError('runtime.json missing after 401 refresh')
+        }
+        if (fresh.port !== endpoint.port || fresh.token !== endpoint.token) {
+          try {
+            await this.openOverTunnel(fresh)
+            return
+          } catch (retryErr) {
+            if (isUnauthorizedWsError(retryErr)) throw authFailedError()
+            throw retryErr
+          }
+        }
+        throw authFailedError()
+      }
+      if (isUnauthorizedWsError(err)) throw authFailedError()
+      throw err
+    }
+  }
+
+  private async obtainEndpoint(forceRefresh: boolean): Promise<ServerEndpointInfo | undefined> {
+    if (this.opts.resolveEndpoint !== undefined) {
+      return this.opts.resolveEndpoint(forceRefresh)
+    }
+    if (this.opts.remotePort !== undefined && this.opts.token !== undefined) {
+      return { port: this.opts.remotePort, token: this.opts.token }
+    }
+    return undefined
+  }
+
+  private async openOverTunnel(endpoint: ServerEndpointInfo): Promise<void> {
+    // 1) 隧道：本机 127.0.0.1 随机口 → VM 127.0.0.1:<endpoint.port>（forwardOut 内含懒连接——
     //    SSH 认证/TOFU/自检失败在这一步抛 S2 分级错误，与 needInstall 无关）
     const localPort = await this.opts.connection.forwardOut(
       this.opts.connectionId,
       CWB_SERVER_HOST,
-      CWB_SERVER_PORT
+      endpoint.port
     )
-    // 2) WS：隧道已通而 WS 拒连/超时 = cwb-server 未安装/未监听 → needInstall token
+    // 2) WS：经 Authorization: Bearer 请求头鉴权（不进 URL query，防错误消息泄露 token）
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${localPort}`)
+      const ws = new WebSocket(`ws://127.0.0.1:${localPort}`, {
+        headers: { Authorization: `Bearer ${endpoint.token}` }
+      })
       const timeoutMs = this.opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
       const timer = setTimeout(() => {
         cleanup()
@@ -142,7 +212,11 @@ export class ServerClient implements ServerTransport {
       const onError = (err: Error): void => {
         cleanup()
         ws.terminate()
-        reject(needInstallError(err.message))
+        if (isUnauthorizedWsError(err)) {
+          reject(err)
+          return
+        }
+        reject(needInstallError(redactToken(err.message, endpoint.token)))
       }
       /** 握手期被关闭（close()/对端断）：不等超时，立即失败 */
       const onEarlyClose = (): void => {

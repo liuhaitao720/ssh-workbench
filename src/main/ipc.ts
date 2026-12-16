@@ -882,6 +882,7 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
               message: `[auto-start] ${p.message}`
             })
         })
+        if (r.ok) remotePty.invalidateEndpoint(cid)
         return r.ok
       } catch {
         return false // 拉起异常按失败处理（不阻断原错误上抛）
@@ -1253,12 +1254,12 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     taskId: string,
     env?: Record<string, string>
   ): Promise<string> {
-    // v2.0.2（用户指令：推送服务器侧化）：hooks 直 POST 到 server 本机口
-    // （≥0.1.1；旧 server 自动回退 SSH forwardIn 转发口）
+    // v0.3.0（同机多用户隔离）：hooks 指向当前用户 runtime.json 中的动态口并附带 &k=<token>
     const urlBase = await remotePty.hookUrlBaseFor(connectionId)
+    const authQuery = await remotePty.hookAuthQueryFor(connectionId)
     const prep = await connection.exec(
       connectionId,
-      `h=$(printf %s "$HOME"); mkdir -p "$h/${REMOTE_SETTINGS_DIR}" && printf %s "$h"`
+      `h=$(printf %s "$HOME"); mkdir -p "$h/.cwb-server" "$h/${REMOTE_SETTINGS_DIR}" && chmod 700 "$h/.cwb-server" "$h/${REMOTE_SETTINGS_DIR}" && printf %s "$h"`
     )
     if (prep.code !== 0) throw new Error(`remote settings dir prepare failed (exit ${prep.code})`)
     const home = prep.stdout.trim().split('\n').pop() ?? ''
@@ -1267,7 +1268,14 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
     const sftp = await connection.sftp(connectionId)
     return activity.buildSettings(taskId, {
       urlBase,
-      sink: { path, write: (content) => sftp.writeFile(path, content) },
+      ...(authQuery !== undefined ? { authQuery } : {}),
+      sink: {
+        path,
+        write: async (content) => {
+          await sftp.writeFile(path, content)
+          await connection.exec(connectionId, `chmod 600 ${posixQuote(path)}`).catch(() => {})
+        }
+      },
       ...(env !== undefined ? { env } : {})
     })
   }
@@ -4540,6 +4548,7 @@ for(let i=lines.length-1;i>=0 && seen.size<30;i--){
             message: p.message
           })
       })
+      if (r.ok) ctx.remotePty.invalidateEndpoint(connectionId)
       return r.ok ? { ok: true } : { ok: false, error: r.message }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
