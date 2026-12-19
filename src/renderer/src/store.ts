@@ -43,6 +43,7 @@ import type { EffectiveTheme, Theme } from './theme'
 import { escapeStackSize, subscribeEscapeStack } from './hooks/escape-stack'
 import { defaultDesktopNotifyFlags, resolveDesktopNotifyFlags } from '../../shared/desktop-notify'
 import { normalizeContextWindowTokens } from '../../shared/context-window'
+import { samePath } from '../../shared/git-graph'
 
 // ── PTY 数据轻量 pub-sub（高频流，不进 zustand）────────────────────────
 // App mount 时经 initListeners 把 window.cwb.onPtyData 一次性接到 emitTaskData，
@@ -478,6 +479,8 @@ export interface ReviewState {
   cwd: string
   files: DiffFileEntry[]
   selectedPath: string | null
+  /** 当前选中的列表分组（区分 MM 文件的已暂存 / 未暂存视图） */
+  selectedSection?: 'staged' | 'unstaged'
   detail: DiffFileDetail | null
   detailLoading: boolean
   /** 清单加载中（打开/刷新） */
@@ -908,7 +911,7 @@ interface AppState {
   /** 激活审查视图（虚拟 tab 点击 / Ctrl+Shift+D） */
   activateReview: () => void
   /** 选中审查文件（拉取单文件 diff 详情；竞态经序号守卫） */
-  selectReviewFile: (path: string) => Promise<void>
+  selectReviewFile: (path: string, section?: 'staged' | 'unstaged') => Promise<void>
   /** 刷新清单（保留仍在清单内的选中文件并重拉详情） */
   refreshReview: () => Promise<void>
   /** 关闭审查提示 toast */
@@ -1327,8 +1330,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
       delete connectionStates[id]
       const nodesCollapsed = { ...(s.uiSettings.serverNodesCollapsed ?? {}) }
       delete nodesCollapsed[id]
-      // v2.0.2：审查目标项目随级联消失 → 审查视图一并关闭
+      // v2.0.2：审查目标项目随级联消失 → 审查视图一并关闭；Git 面板同理防空白死标签
       const reviewGone = s.reviewState !== null && !ids.has(s.reviewState.projectId)
+      const gitGone = s.gitPanel !== null && !ids.has(s.gitPanel.projectId)
       // v2.1.0 F4（评审）：SSH 控制台目标连接被删 → 台一并关（防空名 tab+死按钮）
       const sshGone = s.sshConsoleCid === id
       // v2.1.5：多台下也把该连接从「已开台」清单剔除（其余台不受影响）
@@ -1345,6 +1349,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         connectionStates,
         uiSettings: { ...s.uiSettings, serverNodesCollapsed: nodesCollapsed },
         ...(reviewGone ? { reviewState: null, reviewActive: false, gitActive: false } : {}),
+        ...(gitGone ? { gitPanel: null, gitActive: false } : {}),
         sshOpenCids,
         sshDeadCids,
         // v2.1.6：删的是当前台且还有别的台 → 切到剩余台（tab 语义）；无剩余才退出视图
@@ -1467,22 +1472,28 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const defaultDir = activeMirrorDirOf(get().connections, project) ?? project.dir
     const target = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : defaultDir
     const cur = get().reviewState
+    const curGit = get().gitPanel
+    const syncGitPanel =
+      curGit !== null && curGit.projectId !== projectId ? { gitPanel: { projectId } } : {}
     // 同目标幂等激活（不清状态——滚动位置/选中文件在组件里原样）
-    if (cur !== null && cur.projectId === projectId && cur.cwd === target) {
-      set({ reviewActive: true, gitActive: false, activeTermLocalId: null })
+    if (cur !== null && cur.projectId === projectId && samePath(cur.cwd, target)) {
+      set({ reviewActive: true, gitActive: false, sshActive: false, activeTermLocalId: null, ...syncGitPanel })
       return
     }
     const seq = ++reviewSeq
     set({
       reviewActive: true,
+      gitActive: false,
       sshActive: false, // v2.1.0：三方互斥
       activeTermLocalId: null,
+      ...syncGitPanel,
 
       reviewState: {
         projectId,
         cwd: target,
         files: [],
         selectedPath: null,
+        selectedSection: undefined,
         detail: null,
         detailLoading: false,
         loading: true,
@@ -1516,19 +1527,46 @@ export const useAppStore = create<AppState>()((set, get) => ({
       gitActive: false, activeTermLocalId: null })
   },
 
-  selectReviewFile: async (path) => {
+  selectReviewFile: async (path, section) => {
     const cur = get().reviewState
     if (cur === null) return
     const entry = cur.files.find((f) => f.path === path)
+    const nextSection =
+      section ??
+      (entry?.staged === true && entry.unstaged !== true ? 'staged' : 'unstaged')
     if (entry === undefined || entry.status === 'U') {
       // 未跟踪文件无 HEAD diff——列表可选中但不拉详情
-      set({ reviewState: { ...cur, selectedPath: path, detail: null, detailLoading: false } })
+      set({
+        reviewState: {
+          ...cur,
+          selectedPath: path,
+          selectedSection: nextSection,
+          detail: null,
+          detailLoading: false
+        }
+      })
       return
     }
     const seq = ++reviewSeq
-    set({ reviewState: { ...cur, selectedPath: path, detail: null, detailLoading: true } })
+    set({
+      reviewState: {
+        ...cur,
+        selectedPath: path,
+        selectedSection: nextSection,
+        detail: null,
+        detailLoading: true
+      }
+    })
     try {
-      const detail = await window.cwb.diffFile(cur.projectId, cur.cwd, path, entry.status)
+      // MM（同时含已暂存和未暂存）且显式指定分组时，按 staged 分区精确拉 diff；其余走默认兼容旧契约
+      const stagedArg =
+        section !== undefined && entry.staged === true && entry.unstaged === true
+          ? section === 'staged'
+          : undefined
+      const detail =
+        stagedArg !== undefined
+          ? await window.cwb.diffFile(cur.projectId, cur.cwd, path, entry.status, stagedArg)
+          : await window.cwb.diffFile(cur.projectId, cur.cwd, path, entry.status)
       if (seq !== reviewSeq) return
       set({ reviewState: { ...get().reviewState!, detail, detailLoading: false } })
     } catch (err) {
@@ -1559,10 +1597,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
           files: r.files,
           loading: false,
           error: '',
-          ...(stillThere ? {} : { selectedPath: null, detail: null, detailLoading: false })
+          ...(stillThere
+            ? {}
+            : { selectedPath: null, selectedSection: undefined, detail: null, detailLoading: false })
         }
       })
-      if (stillThere && cur.selectedPath !== null) await get().selectReviewFile(cur.selectedPath)
+      if (stillThere && cur.selectedPath !== null) {
+        await get().selectReviewFile(cur.selectedPath, cur.selectedSection)
+      }
     } catch (err) {
       if (seq !== reviewSeq) return
       set({

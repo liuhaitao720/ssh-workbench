@@ -10,8 +10,11 @@ import {
   getDiffList,
   gitCommand,
   localGitRunner,
+  parseNumstatPath,
   parsePorcelainStatus,
-  parseUnifiedDiff
+  parseUnifiedDiff,
+  redactGitOutput,
+  unquoteGitPath
 } from '../git-diff'
 
 /**
@@ -113,16 +116,55 @@ describe('纯函数解析', () => {
     expect(r.hunks[0]!.lines.length).toBeLessThanOrEqual(4_000)
   })
 
-  it('gitCommand：bash -ic 包装 + 单引号转义（内嵌引号 → 引号闭合重开）', () => {
+  it('gitCommand：非交互 bash -lc + 禁用终端提示与 quotepath + 单引号转义', () => {
     const cmd = gitCommand('/home/u/my dir', ['diff', 'HEAD'])
-    // 外层 posixQuote 会转义内层全部单引号：'\'' 序列
     expect(cmd).toBe(
-      `bash -ic 'git -C '\\''/home/u/my dir'\\'' --no-pager '\\''diff'\\'' '\\''HEAD'\\'''`
+      `bash -lc 'GIT_TERMINAL_PROMPT=0 git -C '\\''/home/u/my dir'\\'' -c core.quotepath=false --no-pager '\\''diff'\\'' '\\''HEAD'\\'''`
+    )
+  })
+
+  it('中文路径八进制解码、改名 numstat、冲突态 C 与 URL/密码脱敏', () => {
+    expect(unquoteGitPath('"docs/\\344\\275\\277\\347\\224\\250.md"')).toBe('docs/使用.md')
+    expect(parseNumstatPath('src/{old.ts => new.ts}')).toBe('src/new.ts')
+    expect(parseNumstatPath('old.ts => new.ts')).toBe('new.ts')
+    const r = buildDiffList(
+      'UU conflict.ts\nR  old.ts -> src/new.ts\n',
+      '5\t2\tsrc/{old.ts => new.ts}\n'
+    )
+    expect(r.files).toEqual([
+      { path: 'conflict.ts', status: 'C' },
+      { path: 'src/new.ts', status: 'R', oldPath: 'old.ts', add: 5, del: 2 }
+    ])
+    expect(redactGitOutput('fatal: https://alice:topsecret@git.example.com/a.git -pw s3cr3t', ['s3cr3t'])).toBe(
+      'fatal: https://***@git.example.com/a.git -pw ***'
     )
   })
 })
 
 describe('真实仓库端到端（execFile git）', () => {
+  it('空仓库（无 HEAD）与 staged/unstaged 分区 diff + 中文文件名全链', async () => {
+    const dir = newRepo()
+    writeFileSync(join(dir, '说明.md'), '第一行\n')
+    execFileSync('git', ['-C', dir, 'add', '--', '说明.md'])
+    const list0 = await getDiffList(localGitRunner(dir))
+    expect(list0.files.find((f) => f.path === '说明.md')).toMatchObject({ status: 'A', staged: true })
+    // 无 HEAD 时读 diff 不抛错，自动回退 --cached
+    const detail0 = await getDiffFile(localGitRunner(dir), '说明.md', 'A')
+    expect(detail0.hunks.length).toBeGreaterThanOrEqual(1)
+
+    commitAll(dir, 'init')
+    writeFileSync(join(dir, '说明.md'), '第一行\n暂存改动\n')
+    execFileSync('git', ['-C', dir, 'add', '--', '说明.md'])
+    writeFileSync(join(dir, '说明.md'), '第一行\n暂存改动\n未暂存改动\n')
+
+    const stagedDetail = await getDiffFile(localGitRunner(dir), '说明.md', 'M', true)
+    const unstagedDetail = await getDiffFile(localGitRunner(dir), '说明.md', 'M', false)
+    const stagedLines = stagedDetail.hunks.flatMap((h) => h.lines.map((l) => l.text))
+    const unstagedLines = unstagedDetail.hunks.flatMap((h) => h.lines.map((l) => l.text))
+    expect(stagedLines).toContain('暂存改动')
+    expect(stagedLines).not.toContain('未暂存改动')
+    expect(unstagedLines).toContain('未暂存改动')
+  })
   it('getDiffList + getDiffFile：修改/新增/删除/重命名/未跟踪全链', async () => {
     const dir = newRepo()
     writeFileSync(join(dir, 'a.ts'), 'line1\nline2\n')

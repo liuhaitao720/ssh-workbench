@@ -49,8 +49,10 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
   const [popTab, setPopTab] = useState<PopTab>('sync')
   const [files, setFiles] = useState<DiffFileEntry[]>([])
   const [filesLoading, setFilesLoading] = useState(false)
+  const [filesError, setFilesError] = useState('')
   const [branches, setBranches] = useState<GitBranchInfo[]>([])
   const [branchesLoading, setBranchesLoading] = useState(false)
+  const [branchesError, setBranchesError] = useState('')
   const [commitMsg, setCommitMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const [cmdEcho, setCmdEcho] = useState<{ text: string; isErr: boolean } | null>(null)
@@ -92,11 +94,13 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
   const loadFiles = useCallback(async () => {
     if (project === undefined || mirrorDir === undefined) return
     setFilesLoading(true)
+    setFilesError('')
     try {
       const r = await window.cwb.listDiff(project.id, mirrorDir)
       setFiles(r.files)
-    } catch {
+    } catch (err) {
       setFiles([])
+      setFilesError(err instanceof Error ? err.message : String(err))
     } finally {
       setFilesLoading(false)
     }
@@ -105,21 +109,40 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
   const loadBranches = useCallback(async () => {
     if (project === undefined || mirrorDir === undefined) return
     setBranchesLoading(true)
+    setBranchesError('')
     try {
       const r = await window.cwb.gitStatus(project.id, mirrorDir)
-      setBranches(r.ok ? r.status.branches.filter((b) => !b.isRemote) : [])
-    } catch {
+      if (r.ok) {
+        setBranches(r.status.branches.filter((b) => !b.isRemote))
+      } else {
+        setBranches([])
+        setBranchesError(r.error)
+      }
+    } catch (err) {
       setBranches([])
+      setBranchesError(err instanceof Error ? err.message : String(err))
     } finally {
       setBranchesLoading(false)
     }
   }, [project, mirrorDir])
 
-  // 切到「变更与提交」或「快捷切分支」时按需拉取
+  // 切到「变更与提交」或「快捷切分支」时按需拉取，并清旧命令回显
   useEffect(() => {
+    setCmdEcho(null)
     if (!open || !isModeL) return
     if (popTab === 'changes') void loadFiles()
     if (popTab === 'branches') void loadBranches()
+  }, [open, isModeL, popTab, loadFiles, loadBranches])
+
+  // 监听 Git 工作台刷新广播，浮窗打开时保持同步
+  useEffect(() => {
+    if (!open || !isModeL) return
+    const onRefresh = (): void => {
+      if (popTab === 'changes') void loadFiles()
+      if (popTab === 'branches') void loadBranches()
+    }
+    window.addEventListener('cwb-git-refresh', onRefresh)
+    return () => window.removeEventListener('cwb-git-refresh', onRefresh)
   }, [open, isModeL, popTab, loadFiles, loadBranches])
 
   if (!isModeL || project === undefined || mirrorDir === undefined) return null
@@ -172,10 +195,11 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
   }
 
   const toggleStage = async (f: DiffFileEntry): Promise<void> => {
-    const isStaged = f.staged === true
+    // MM 文件存在未暂存修改时优先 stage，全部已暂存才 unstage
+    const shouldUnstage = f.staged === true && f.unstaged !== true
     await runQuickGit(
-      isStaged ? `git reset HEAD -- ${f.path}` : `git add -- ${f.path}`,
-      isStaged ? { op: 'unstage', paths: [f.path] } : { op: 'stage', paths: [f.path] },
+      shouldUnstage ? `git reset HEAD -- ${f.path}` : `git add -- ${f.path}`,
+      shouldUnstage ? { op: 'unstage', paths: [f.path] } : { op: 'stage', paths: [f.path] },
       loadFiles
     )
   }
@@ -184,6 +208,10 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
     const msg = commitMsg.trim()
     if (msg === '') {
       setCmdEcho({ text: tr('git.v2.commitEmpty'), isErr: true })
+      return
+    }
+    if (files.length === 0) {
+      setCmdEcho({ text: tr('git.v2.noChanges'), isErr: true })
       return
     }
     if (stagedCount === 0 && files.length > 0) {
@@ -409,6 +437,10 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
               <div className="mirror-pop-files">
                 {filesLoading ? (
                   <div className="mirror-pop-empty">{tr('common.detecting')}</div>
+                ) : filesError !== '' ? (
+                  <div className="mirror-pop-msg mono" role="alert">
+                    {tr('git.loadFailed', { err: filesError })}
+                  </div>
                 ) : files.length === 0 ? (
                   <div className="mirror-pop-empty">{tr('git.v2.noChanges')}</div>
                 ) : (
@@ -478,6 +510,10 @@ export function MirrorCapsule({ task }: { task: TaskRecord }): React.JSX.Element
             <div className="mirror-pop-branches" data-testid="mirror-pane-branches">
               {branchesLoading ? (
                 <div className="mirror-pop-empty">{tr('common.detecting')}</div>
+              ) : branchesError !== '' ? (
+                <div className="mirror-pop-msg mono" role="alert">
+                  {tr('git.loadFailed', { err: branchesError })}
+                </div>
               ) : branches.length === 0 ? (
                 <div className="mirror-pop-empty">—</div>
               ) : (

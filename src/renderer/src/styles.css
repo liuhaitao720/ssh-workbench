@@ -3826,6 +3826,7 @@ button {
 .diff-status-chip[data-status='M'], .diff-status-chip[data-status='R'] { color: var(--accent); }
 .diff-status-chip[data-status='A'] { color: var(--ok); }
 .diff-status-chip[data-status='D'] { color: var(--danger-text); }
+.diff-status-chip[data-status='C'] { color: var(--warn-text); font-weight: 700; }
 .diff-status-chip[data-status='U'] { color: var(--text-3); }
 
 /* diff 视图栏（region；横向滚动——代码行不折行） */
@@ -4346,7 +4347,15 @@ button {
 .git-status-dot.busy{background:var(--dot-busy)}
 .git-status-dot.err{background:var(--danger-text)}
 .git-notice-inline{color:var(--ok);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.git-notice-inline.err{color:var(--danger-text)}
 .git-status-keys{color:var(--text-4);font-size:10.5px}
+.git-conflict-banner{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--warn-border);background:var(--warn-bg);color:var(--warn-text);font-size:11.5px;flex-wrap:wrap}
+.git-dialog-err{margin:0;padding:6px 8px;border-radius:6px;background:var(--danger-bg);color:var(--danger-text);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:140px;overflow-y:auto;user-select:text}
+.git-load-more{display:block;width:calc(100% - 24px);margin:8px 12px}
+.git-hunk-line{display:flex;white-space:pre}
+.git-hunk-no{flex:none;width:40px;padding:0 5px;text-align:right;color:var(--text-4);user-select:none}
+.git-hunk-sign{flex:none;width:14px;text-align:center;user-select:none}
+.git-ref-pill.more{background:var(--bg-input);border-color:var(--border-2);color:var(--text-3)}
 /* 弹窗 */
 .git-dialog-overlay{position:fixed;inset:0;background:var(--overlay);display:flex;align-items:center;justify-content:center;z-index:100}
 .git-dialog-card{position:relative;width:520px;max-width:calc(100% - 32px);max-height:calc(100% - 60px);overflow-y:auto;background:var(--bg-dialog);border:1px solid var(--border-1);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:10px}

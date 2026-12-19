@@ -146,17 +146,22 @@ describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
     fireEvent.click(within(dlg).getByLabelText('变基 --rebase'))
     fireEvent.click(within(dlg).getByText('拉取'))
     await waitFor(() => expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'pull', mode: 'rebase' }))
-    // 推送：勾选 force → window.confirm（危险确认）→ 确认
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    // 推送：勾选 force → 受控二次确认（不调 window.confirm）→ 确认后 {op:push,force:true}
+    const confirmSpy = vi.spyOn(window, 'confirm')
     fireEvent.click(screen.getByTitle('推送（git push）'))
     const pdlg = await screen.findByRole('dialog', { name: '推送（git push）' })
     fireEvent.click(within(pdlg).getByTestId('git-push-force'))
     expect(within(pdlg).getByText(/强推会覆盖远端历史/)).toBeDefined()
+    // 第一次点击进入强推二次确认态
     fireEvent.click(within(pdlg).getByText('推送'))
+    expect(within(pdlg).getByTestId('git-push-force-confirm')).toBeDefined()
+    expect(api.gitAction).not.toHaveBeenCalledWith('p1', expect.objectContaining({ op: 'push' }))
+    // 第二次点击真正执行
+    fireEvent.click(within(pdlg).getByText('确认'))
     await waitFor(() =>
       expect(api.gitAction).toHaveBeenCalledWith('p1', expect.objectContaining({ op: 'push', force: true }))
     )
-    expect(confirmSpy).toHaveBeenCalled()
+    expect(confirmSpy).not.toHaveBeenCalled()
   })
 
   it('v2.2.7 分支右键「查看提交记录」→ gitLog 带分支过滤 + chip 可清除回全分支', async () => {
@@ -347,5 +352,80 @@ describe('v2.2.5 Git 工作台（L2.5 装配）', () => {
     await waitFor(() =>
       expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'commit', message: 'feat: workbench v2', amend: false })
     )
+  })
+
+  it('回归修复：删除分支弹窗点取消不删分支、勾选强删传 force:true；新建分支 Enter 保留 base；弹窗直显完整错误', async () => {
+    const api = installCwbMock({ projects: [gitProject], tasks: [task1] })
+    await openViaMenu(api)
+    vi.mocked(api.gitAction).mockResolvedValue({ ok: true })
+
+    // 1. 删除分支：点取消不调用 gitAction
+    const row = screen.getAllByTestId('git-branch').find((el) => el.getAttribute('data-branch') === 'feature/x')!
+    fireEvent.contextMenu(row)
+    fireEvent.click(await screen.findByText('删除分支…'))
+    const delDlg = await screen.findByRole('dialog', { name: '删除分支 feature/x' })
+    fireEvent.click(within(delDlg).getByText('取消'))
+    expect(api.gitAction).not.toHaveBeenCalled()
+
+    // 再次打开并勾选 -D 强删 → 执行且弹窗直显失败详情
+    vi.mocked(api.gitAction).mockResolvedValueOnce({ ok: false, error: 'error: branch is checked out elsewhere' })
+    fireEvent.contextMenu(row)
+    fireEvent.click(await screen.findByText('删除分支…'))
+    const delDlg2 = await screen.findByRole('dialog', { name: '删除分支 feature/x' })
+    fireEvent.click(within(delDlg2).getByTestId('git-delete-force'))
+    fireEvent.click(within(delDlg2).getByText('删除分支…'))
+    await waitFor(() =>
+      expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'deleteBranch', branch: 'feature/x', force: true })
+    )
+    expect(await within(delDlg2).findByText('error: branch is checked out elsewhere')).toBeDefined()
+    fireEvent.click(within(delDlg2).getByText('取消'))
+
+    // 2. 从指定分支新建分支：输入框按 Enter 保留 state.base
+    fireEvent.contextMenu(row)
+    fireEvent.click(await screen.findByText('从此处新建分支…'))
+    const nbDlg = await screen.findByRole('dialog', { name: '新建分支' })
+    const nameInput = within(nbDlg).getByTestId('git-new-branch-name')
+    fireEvent.change(nameInput, { target: { value: 'hotfix/enter-base' } })
+    fireEvent.keyDown(nameInput, { key: 'Enter' })
+    await waitFor(() =>
+      expect(api.gitAction).toHaveBeenCalledWith('p1', {
+        op: 'createBranch',
+        name: 'hotfix/enter-base',
+        base: 'feature/x'
+      })
+    )
+  })
+
+  it('回归修复：冲突横幅展示继续/中止按钮；工作区模式下弹窗按 Esc 不穿透关闭工作区', async () => {
+    const api = installCwbMock({ projects: [gitProject], tasks: [task1] })
+    vi.mocked(api.gitStatus).mockResolvedValue({
+      ok: true,
+      status: { ...statusFixture(), conflictCount: 2, inProgress: 'merge' }
+    })
+    vi.mocked(api.gitLog).mockResolvedValue({ ok: true, commits: COMMITS })
+    vi.mocked(api.listDiff).mockResolvedValue({
+      base: 'HEAD',
+      files: [{ path: 'src/conflict.ts', status: 'C', unstaged: true }]
+    })
+    vi.mocked(api.gitAction).mockResolvedValue({ ok: true })
+    render(<App />)
+    await act(async () => {
+      useAppStore.getState().openGitPanel('p1')
+    })
+
+    // 冲突横幅可见，点击继续触发 continueOp
+    const banner = await screen.findByTestId('git-conflict-banner')
+    expect(banner.textContent).toContain('merge')
+    fireEvent.click(within(banner).getByText('继续 merge'))
+    await waitFor(() => expect(api.gitAction).toHaveBeenCalledWith('p1', { op: 'continueOp', kind: 'merge' }))
+
+    // 切到工作区模式 → 打开拉取弹窗 → 按 Esc 只关弹窗，不关工作区审查
+    fireEvent.click(screen.getByTestId('git-mode-worktree'))
+    await screen.findByTestId('diff-review')
+    fireEvent.click(screen.getByTitle('拉取（git pull）'))
+    const pullDlg = await screen.findByRole('dialog', { name: '拉取（git pull）' })
+    fireEvent.keyDown(pullDlg, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '拉取（git pull）' })).toBeNull())
+    expect(useAppStore.getState().reviewActive).toBe(true)
   })
 })

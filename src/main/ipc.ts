@@ -37,20 +37,31 @@ import type {
   TaskAttentionEvent,
   TaskRecord
 } from '../shared/types'
-import { diffDetailOf, getDiffFile, getDiffList, localGitRunner, remoteGitRunner, type GitRunner } from './git-diff'
 import {
+  diffDetailOf,
+  getDiffFile,
+  getDiffList,
+  localGitRunner,
+  remoteGitRunner,
+  type GitRunner,
+  type LocalGitRunnerOptions
+} from './git-diff'
+import {
+  abortOpArgs,
   cherryPickArgs,
   commitArgs,
+  continueOpArgs,
   createBranchArgs,
   deleteBranchArgs,
-  discardArgs,
   discoverLocalGitRepos,
   discoverRemoteGitReposCommand,
   fetchArgs,
   gitCommitDetail,
   gitCurrentBranch,
+  gitDiscard,
   gitLog,
   gitRepoStatus,
+  gitUnstage,
   commitFileDiffArgs,
   isSafeGitPath,
   isSafeHash,
@@ -71,8 +82,7 @@ import {
   stashPopArgs,
   stashPushArgs,
   switchArgs,
-  switchTrackArgs,
-  unstageArgs
+  switchTrackArgs
 } from './git-manager'
 import type { GitActionPayload } from '../shared/types'
 import type { SshShellSession } from './ssh/connection-manager'
@@ -123,10 +133,12 @@ import {
   buildGitEnv,
   createMirror,
   defaultMirrorRoot,
+  failoverGitArgs,
   mirrorDirFor,
   mirrorStatus,
   MirrorError,
   pushMirror,
+  secretsOf,
   syncMirror,
   type MirrorAuthSpec,
   type MirrorDeps,
@@ -660,8 +672,9 @@ export function createAppContext(options: AppContextOptions = {}): AppContext {
         const now = Date.now()
         if (now - (reviewHintLastAt.get(project.id) ?? 0) < 10 * 60_000) return
         const cwd = task.worktreePath ?? task.cwd
+        const isLocalMirrorTask = activeMirrorDirOf(project) !== undefined && task.routeMode !== 'remote'
         const runner =
-          project.connectionId !== undefined
+          project.connectionId !== undefined && !isLocalMirrorTask
             ? remoteGitRunner(cwd, (cmd) => connection.exec(project.connectionId!, cmd))
             : localGitRunner(cwd)
         const list = await getDiffList(runner)
@@ -2382,25 +2395,44 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
 
   // ── v2.2.5 Git 管理（IDEA Git 工具窗式；git 自带命令；本地/远程同源 GitRunner）──
   /**
-   * 镜像项目（模式 L）的网络操作认证 env：GIT_SSH_COMMAND 缝（buildGitEnv）。
-   * 组装失败（档案缺失/plink 未装/passphrase 拒）→ undefined——不带 env 时只读
-   * 操作照常，网络操作（pull/push/fetch）报 git 原生错误，不阻断工作台。
+   * 镜像项目（模式 L）的网络操作认证选项：GIT_SSH_COMMAND + failoverGitArgs + secrets 脱敏。
+   * 组装失败（档案缺失/plink 未装/passphrase 拒）→ 保留 secrets 脱敏、不阻断只读操作。
    */
-  const mirrorGitEnvOf = async (project: ProjectRecord): Promise<Record<string, string> | undefined> => {
+  const mirrorGitRunnerOptsOf = async (project: ProjectRecord): Promise<LocalGitRunnerOptions | undefined> => {
     const cid = project.connectionId
     if (cid === undefined || cid === '') return undefined
     const record = connectionsStore.get(cid)
     if (record === undefined) return undefined
+    const auth = mirrorAuthOf(record)
+    const secrets = secretsOf(auth)
+    const prefixArgs = failoverGitArgs(auth)
     try {
-      return await buildGitEnv(mirrorAuthOf(record), ctx.gitMirrorDeps)
+      const env = await buildGitEnv(auth, ctx.gitMirrorDeps)
+      return { env, prefixArgs, secrets }
     } catch {
-      return undefined
+      return { prefixArgs, secrets }
+    }
+  }
+  /** 仓库级写操作串行队列：避免并发 gitAction 触发 .git/index.lock 冲突 */
+  const gitWriteLocks = new Map<string, Promise<unknown>>()
+  const runSerializedGitWrite = async <T>(repoKey: string, task: () => Promise<T>): Promise<T> => {
+    const key = repoKey.toLowerCase()
+    const prev = gitWriteLocks.get(key) ?? Promise.resolve()
+    const next = prev.then(task, task)
+    const settled = next.then(
+      () => undefined,
+      () => undefined
+    )
+    gitWriteLocks.set(key, settled)
+    try {
+      return await next
+    } finally {
+      if (gitWriteLocks.get(key) === settled) gitWriteLocks.delete(key)
     }
   }
   /**
-   * 项目 → GitRunner（支持显式子仓库 repoDir，须位于项目目录内；缺省则要求 project.isGit）。
-   * v2.8 模式 L：镜像项目一律走本地镜像仓（工作台/历史/审查全本地——agent 在本机镜像
-   * 开发，远端工作区不是改动现场；origin 仍指 home 仓，pull/push 经认证 env 走系统 git）。
+   * 项目 → GitRunner（支持显式子仓库/worktree repoDir，须位于项目目录内或为任务 worktree；缺省则要求 project.isGit）。
+   * v2.8 模式 L：镜像项目默认走本地镜像仓；显式传入远端 project.dir 内路径（模式 R 审查）时走远端 runner。
    */
   const gitRunnerFor = async (
     projectId: string,
@@ -2408,20 +2440,34 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   ): Promise<{ runner: GitRunner; dir: string } | null> => {
     const project = projects.get(projectId)
     if (project === undefined) return null
+    const isTaskWorktree = (dir: string): boolean =>
+      tasks.list(project.id).some((t) => t.worktreePath !== undefined && t.worktreePath === dir)
     const mirrorDir = activeMirrorDirOf(project)
     if (mirrorDir !== undefined) {
       let targetDir = mirrorDir
       if (typeof repoDir === 'string' && repoDir.trim() !== '') {
         const trimmed = repoDir.trim()
-        if (!isWithinProjectDir(mirrorDir, trimmed)) return null
-        targetDir = trimmed
+        if (isWithinProjectDir(mirrorDir, trimmed) || isTaskWorktree(trimmed)) {
+          targetDir = trimmed
+        } else if (
+          project.connectionId !== undefined &&
+          project.connectionId !== '' &&
+          isWithinProjectDir(project.dir, trimmed)
+        ) {
+          return {
+            runner: remoteGitRunner(trimmed, (cmd) => ctx.connection.exec(project.connectionId!, cmd)),
+            dir: trimmed
+          }
+        } else {
+          return null
+        }
       }
-      return { runner: localGitRunner(targetDir, await mirrorGitEnvOf(project)), dir: targetDir }
+      return { runner: localGitRunner(targetDir, await mirrorGitRunnerOptsOf(project)), dir: targetDir }
     }
     let targetDir = project.dir
     if (typeof repoDir === 'string' && repoDir.trim() !== '') {
       const trimmed = repoDir.trim()
-      if (!isWithinProjectDir(project.dir, trimmed)) return null
+      if (!isWithinProjectDir(project.dir, trimmed) && !isTaskWorktree(trimmed)) return null
       targetDir = trimmed
     } else if (project.isGit !== true) {
       return null
@@ -2505,24 +2551,28 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   ipcMain.handle(IpcChannels.GitCommitFileDiff, async (_e, projectId: unknown, hash: unknown, path: unknown, repoDir?: unknown) => {
     const g = typeof projectId === 'string' ? await gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
-    if (typeof hash !== 'string' || !isSafeHash(hash) || typeof path !== 'string' || path === '') {
+    if (typeof hash !== 'string' || !isSafeHash(hash) || !isSafeGitPath(path)) {
       return { ok: false, error: 'git: invalid commit-file-diff args' }
     }
     try {
-      const out = await g.runner.run(commitFileDiffArgs(hash, path))
-      return { ok: true, detail: diffDetailOf(path, 'M', out) }
+      const safePath = path.trim()
+      const out = await g.runner.run(commitFileDiffArgs(hash, safePath))
+      return { ok: true, detail: diffDetailOf(safePath, 'M', out) }
     } catch (err) {
       return gitErr(err)
     }
   })
 
-  /** 动作统一分发：逐 op 白名单校验（ref/hash/名称/URL）→ args → 执行 */
+  /** 动作统一分发：逐 op 白名单校验（ref/hash/名称/URL）→ 仓库级串行写锁执行 */
   ipcMain.handle(IpcChannels.GitAction, async (_e, projectId: unknown, action: unknown, repoDir?: unknown) => {
     const g = typeof projectId === 'string' ? await gitRunnerFor(projectId, repoDir) : null
     if (g === null) return { ok: false, error: 'git: project not found or not a git repo' }
     if (typeof action !== 'object' || action === null) return { ok: false, error: 'git: invalid action' }
     const a = action as GitActionPayload
+    let execFn: (() => Promise<void>) | null = null
     let args: string[] | null = null
+    const validInProgress = (k: unknown): k is 'merge' | 'rebase' | 'cherry-pick' | 'revert' =>
+      k === 'merge' || k === 'rebase' || k === 'cherry-pick' || k === 'revert'
     switch (a.op) {
       case 'switch':
         if (isSafeRef(a.branch)) args = switchArgs(a.branch)
@@ -2592,18 +2642,27 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         break
       case 'unstage':
         if (a.paths === undefined) {
-          args = unstageArgs()
+          execFn = () => gitUnstage(g.runner)
         } else if (
           Array.isArray(a.paths) &&
           a.paths.length > 0 &&
           a.paths.length <= 500 &&
           a.paths.every(isSafeGitPath)
         ) {
-          args = unstageArgs(a.paths.map((p) => p.trim()))
+          const safePaths = a.paths.map((p) => p.trim())
+          execFn = () => gitUnstage(g.runner, safePaths)
         }
         break
       case 'discard':
-        if (isSafeGitPath(a.path)) args = discardArgs(a.path.trim(), a.untracked === true)
+        if (isSafeGitPath(a.path)) {
+          const safePath = a.path.trim()
+          execFn = () =>
+            gitDiscard(g.runner, safePath, {
+              untracked: a.untracked === true,
+              staged: a.staged === true,
+              status: a.status
+            })
+        }
         break
       case 'commit':
         if (
@@ -2616,15 +2675,30 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
         }
         break
       case 'fetch':
-        args = fetchArgs(a.prune === true)
+        if (a.remote === undefined || a.remote === '' || isSafeRemoteName(a.remote)) {
+          args = fetchArgs(a.prune === true, a.remote)
+        }
         break
       case 'revert':
         if (isSafeHash(a.hash)) args = revertArgs(a.hash)
         break
+      case 'continueOp':
+        if (validInProgress(a.kind)) args = continueOpArgs(a.kind)
+        break
+      case 'abortOp':
+        if (validInProgress(a.kind)) args = abortOpArgs(a.kind)
+        break
     }
-    if (args === null) return { ok: false, error: `git: invalid action args (${(a as { op: string }).op})` }
+    if (args !== null) {
+      const cmdArgs = args
+      execFn = async () => {
+        await g.runner.run(cmdArgs)
+      }
+    }
+    if (execFn === null) return { ok: false, error: `git: invalid action args (${(a as { op: string }).op})` }
     try {
-      await g.runner.run(args)
+      const run = execFn
+      await runSerializedGitWrite(g.dir, run)
       return { ok: true }
     } catch (err) {
       return gitErr(err)
@@ -2807,11 +2881,12 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
     const isTaskWorktree = (dir: string): boolean =>
       tasks.list(project.id).some((t) => t.worktreePath !== undefined && t.worktreePath === dir)
     if (mirrorDir !== undefined) {
+      const mirrorOpts = await mirrorGitRunnerOptsOf(project)
       if (trimmed === undefined) {
-        return { dir: mirrorDir, runner: localGitRunner(mirrorDir, await mirrorGitEnvOf(project)) }
+        return { dir: mirrorDir, runner: localGitRunner(mirrorDir, mirrorOpts) }
       }
       if (isWithinProjectDir(mirrorDir, trimmed) || isTaskWorktree(trimmed)) {
-        return { dir: trimmed, runner: localGitRunner(trimmed, await mirrorGitEnvOf(project)) }
+        return { dir: trimmed, runner: localGitRunner(trimmed, mirrorOpts) }
       }
       // 镜像项目上的模式 R（routeMode='remote'）任务：cwd 为远端项目路径 → 走远端 runner
       if (
@@ -2844,13 +2919,20 @@ export function registerIpcHandlers(ctx: AppContext = createAppContext()): AppCo
   })
   ipcMain.handle(
     IpcChannels.DiffFile,
-    async (_e, projectId: string, cwd: string, path: string, status: DiffFileEntry['status'] = 'M') => {
-      if (typeof cwd !== 'string' || typeof path !== 'string' || path === '') {
+    async (
+      _e,
+      projectId: string,
+      cwd: string,
+      path: string,
+      status: DiffFileEntry['status'] = 'M',
+      staged?: boolean
+    ) => {
+      if (typeof cwd !== 'string' || !isSafeGitPath(path)) {
         throw new Error('diff: invalid args')
       }
       const { runner } = await diffRunnerFor(projectId, cwd)
       // 状态字母由 renderer 清单带过（详情透传展示；未跟踪文件 UI 层不请求详情）
-      return getDiffFile(runner, path, status)
+      return getDiffFile(runner, path.trim(), status, typeof staged === 'boolean' ? staged : undefined)
     }
   )
 

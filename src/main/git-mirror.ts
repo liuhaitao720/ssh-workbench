@@ -123,7 +123,7 @@ export function mirrorRemoteUrl(spec: MirrorAuthSpec, remotePath: string): strin
  * 非 key 通道（如 plink 密码认证）不支持 OpenSSH `-o HostName=...`，故障转移时通过
  * git 命令行瞬态 `-c url.<active>.insteadOf=<primary>` 透明改拨，origin URL 保持主地址不变。
  */
-function failoverGitArgs(spec: MirrorAuthSpec): string[] {
+export function failoverGitArgs(spec: MirrorAuthSpec): string[] {
   const hasKey = spec.keyPath !== undefined && spec.keyPath !== ''
   if (hasKey || spec.activeHost === undefined || spec.activeHost === '' || spec.activeHost === spec.host) {
     return []
@@ -133,7 +133,7 @@ function failoverGitArgs(spec: MirrorAuthSpec): string[] {
   return ['-c', `url.${activePrefix}.insteadOf=${primaryPrefix}`]
 }
 
-function secretsOf(spec: MirrorAuthSpec): string[] {
+export function secretsOf(spec: MirrorAuthSpec): string[] {
   const out: string[] = []
   if (spec.password !== undefined && spec.password !== '') out.push(spec.password)
   if (spec.passphrase !== undefined && spec.passphrase !== '') out.push(spec.passphrase)

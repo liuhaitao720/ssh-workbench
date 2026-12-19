@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type {
   DiffFileDetail,
   GitActionPayload,
@@ -7,10 +7,13 @@ import type {
   GitRepoEntry,
   GitRepoStatus
 } from '../../../shared/types'
+import { computeCommitGraphLayout, parseCommitRefs, samePath } from '../../../shared/git-graph'
 import { activeMirrorDirOf, useAppStore } from '../store'
 import { useI18n } from '../i18n'
+import { escapeStackSize, pushEscape } from '../hooks/escape-stack'
 import { DiffReview } from './DiffReview'
 import { SidebarMenu } from './SidebarMenu'
+import { focusActiveTerminal } from './TerminalPanel'
 
 /**
  * v2.2.5 Git 工作台（用户需求 2026-11-23，IDEA Git 工具窗式；合并原代码审查窗口——
@@ -44,90 +47,54 @@ function relTime(iso: string, now = new Date()): string {
 /** 多泳道 SVG Commit Graph 配色（按泳道循环，适配暗色/浅色主题） */
 const GRAPH_LANE_COLORS = ['#4c8fd6', '#a78bfa', '#5cd186', '#e6b95c', '#ef6f6f']
 
-/** 解析 git --decorate refs 串为语义胶囊（HEAD / 远端 / tag / 本地分支） */
-function parseCommitRefs(refs?: string): Array<{ label: string; kind: 'head' | 'remote' | 'tag' | 'local' }> {
-  if (refs === undefined || refs.trim() === '') return []
-  const out: Array<{ label: string; kind: 'head' | 'remote' | 'tag' | 'local' }> = []
-  for (const raw of refs.split(',')) {
-    const part = raw.trim()
-    if (part === '') continue
-    if (part.startsWith('HEAD -> ')) {
-      out.push({ label: 'HEAD', kind: 'head' })
-      out.push({ label: part.slice('HEAD -> '.length).trim(), kind: 'local' })
-    } else if (part === 'HEAD') {
-      out.push({ label: 'HEAD', kind: 'head' })
-    } else if (part.startsWith('tag: ')) {
-      out.push({ label: part.slice('tag: '.length).trim(), kind: 'tag' })
-    } else if (part.includes('/')) {
-      out.push({ label: part, kind: 'remote' })
-    } else {
-      out.push({ label: part, kind: 'local' })
-    }
-  }
-  return out.slice(0, 3)
-}
-
 /**
- * 彩色多泳道 SVG Commit Graph 单元格（按 design/git-workbench-v2.html）：
- * 将 `git log --graph` ASCII 前缀解析为 SVG 竖线、贝塞尔分叉/合并弧线与节点圆点。
+ * 彩色多泳道 SVG Commit Graph 单元格：
+ * 底层拓扑解析已抽离到 src/shared/git-graph.ts（纯函数，零 React 依赖），
+ * 区分上半段入边、下半段出边与分叉/合并贝塞尔曲线。
  */
 function CommitGraphSvg({ graph, selected }: { graph: string; selected: boolean }): ReactElement {
-  const lines = graph.split('\n').filter((l) => l.length > 0)
-  const commitLine = lines.find((l) => l.includes('*')) ?? lines[lines.length - 1] ?? '* '
-  const starIdx = commitLine.indexOf('*')
-  const starLane = starIdx >= 0 ? Math.floor(starIdx / 2) : 0
+  const layout = computeCommitGraphLayout(graph)
   const laneSpacing = 14
   const padX = 12
-
-  const activeLanes = new Set<number>([starLane])
-  const curves: Array<{ from: number; to: number; dir: 'up' | 'down' }> = []
-  for (let li = 0; li < lines.length; li++) {
-    const ln = lines[li]!
-    const isBefore = li < lines.indexOf(commitLine)
-    for (let ci = 0; ci < ln.length; ci++) {
-      const ch = ln[ci]!
-      if (ch === '|' || ch === '*') {
-        activeLanes.add(Math.floor(ci / 2))
-      } else if (ch === '\\') {
-        const from = Math.floor(Math.max(0, ci - 1) / 2)
-        const to = Math.floor((ci + 1) / 2)
-        activeLanes.add(from)
-        activeLanes.add(to)
-        curves.push({ from, to, dir: isBefore ? 'up' : 'down' })
-      } else if (ch === '/') {
-        const from = Math.floor((ci + 1) / 2)
-        const to = Math.floor(Math.max(0, ci - 1) / 2)
-        activeLanes.add(from)
-        activeLanes.add(to)
-        curves.push({ from, to, dir: isBefore ? 'up' : 'down' })
-      }
-    }
-  }
-
-  const maxLane = Math.min(4, Math.max(1, ...activeLanes))
-  const width = Math.max(44, padX * 2 + maxLane * laneSpacing)
-  const laneX = (lane: number): number => padX + Math.min(lane, 4) * laneSpacing
-  const starColor = GRAPH_LANE_COLORS[starLane % GRAPH_LANE_COLORS.length]!
+  const width = Math.max(44, padX * 2 + layout.maxLane * laneSpacing)
+  const laneX = (lane: number): number => padX + Math.min(lane, layout.maxLane) * laneSpacing
+  const starColor = GRAPH_LANE_COLORS[layout.starLane % GRAPH_LANE_COLORS.length]!
 
   return (
     <svg className="git-graph-svg" width={width} height={36} viewBox={`0 0 ${width} 36`} aria-hidden="true">
-      {[...activeLanes].map((lane) => {
+      {layout.topLanes.map((lane) => {
         const x = laneX(lane)
         const color = GRAPH_LANE_COLORS[lane % GRAPH_LANE_COLORS.length]!
         return (
           <line
-            key={`l-${lane}`}
+            key={`t-${lane}`}
             x1={x}
             y1={0}
             x2={x}
-            y2={36}
+            y2={18}
             stroke={color}
-            strokeWidth={lane === starLane ? 1.8 : 1.4}
-            strokeOpacity={lane === starLane ? 0.65 : 0.42}
+            strokeWidth={lane === layout.starLane ? 1.8 : 1.4}
+            strokeOpacity={lane === layout.starLane ? 0.65 : 0.42}
           />
         )
       })}
-      {curves.map((c, idx) => {
+      {layout.bottomLanes.map((lane) => {
+        const x = laneX(lane)
+        const color = GRAPH_LANE_COLORS[lane % GRAPH_LANE_COLORS.length]!
+        return (
+          <line
+            key={`b-${lane}`}
+            x1={x}
+            y1={18}
+            x2={x}
+            y2={36}
+            stroke={color}
+            strokeWidth={lane === layout.starLane ? 1.8 : 1.4}
+            strokeOpacity={lane === layout.starLane ? 0.65 : 0.42}
+          />
+        )
+      })}
+      {layout.curves.map((c, idx) => {
         const x1 = laneX(c.from)
         const x2 = laneX(c.to)
         const color = GRAPH_LANE_COLORS[Math.max(c.from, c.to) % GRAPH_LANE_COLORS.length]!
@@ -146,7 +113,7 @@ function CommitGraphSvg({ graph, selected }: { graph: string; selected: boolean 
         )
       })}
       <circle
-        cx={laneX(starLane)}
+        cx={laneX(layout.starLane)}
         cy={18}
         r={selected ? 4.8 : 4}
         fill={selected ? starColor : 'var(--bg-panel)'}
@@ -178,8 +145,12 @@ export function GitFrame() {
   const activateGit = useAppStore((s) => s.activateGit)
   const refreshReview = useAppStore((s) => s.refreshReview)
   const mirrorStatusMap = useAppStore((s) => s.mirrorStatusMap)
+  const checkMirrorStatusFlow = useAppStore((s) => s.checkMirrorStatusFlow)
 
-  const projectId = gitPanel?.projectId ?? reviewState?.projectId ?? null
+  // 前台审查优先取 reviewState.projectId，防止顶栏项目 A + 内容区项目 B 错位
+  const projectId = reviewActive
+    ? (reviewState?.projectId ?? gitPanel?.projectId ?? null)
+    : (gitPanel?.projectId ?? reviewState?.projectId ?? null)
   const project = projectId !== null ? projects.find((p) => p.id === projectId) : undefined
   const activeMirrorDir = activeMirrorDirOf(connections, project)
   const mode: 'worktree' | 'history' = reviewActive ? 'worktree' : 'history'
@@ -191,14 +162,39 @@ export function GitFrame() {
   const [selectedRepoDir, setSelectedRepoDir] = useState<string | null>(null)
   const lastRepoByProject = useRef<Map<string, string>>(new Map())
 
-  /** 仓库状态（当前分支/徽记/stash 数——顶栏展示；两模式共用） */
+  /** 仓库状态（当前分支/徽记/stash 数/冲突态——顶栏展示；两模式共用） */
   const [status, setStatus] = useState<GitRepoStatus | null>(null)
   const [statusError, setStatusError] = useState('')
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState<DialogState>(null)
-  /** 拉取/合并等动作后的轻提示（任务区 toast 语义；3s 自清） */
-  const [notice, setNotice] = useState('')
+  /** 拉取/合并等动作后的轻提示（成功 4s / 错误 8s；错误标红） */
+  const [notice, setNotice] = useState<{ text: string; isErr: boolean } | null>(null)
   const noticeTimer = useRef<number | null>(null)
+  const statusSeqRef = useRef(0)
+
+  // 模式 L 镜像项目直接进 Git 工作台时懒检一次镜像状态（确保拓扑横幅有远端分支预警）
+  useEffect(() => {
+    if (project === undefined || activeMirrorDir === undefined) return
+    if (mirrorStatusMap[project.id] === undefined) {
+      void checkMirrorStatusFlow(project.id)
+    }
+  }, [project, activeMirrorDir, mirrorStatusMap, checkMirrorStatusFlow])
+
+  // 历史模式下按 Esc 收起回终端（无浮层占栈时，与底栏提示一致）
+  useEffect(() => {
+    if (mode !== 'history') return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      if (escapeStackSize() > 0) return
+      const s = useAppStore.getState()
+      if (!s.gitActive) return
+      if (s.activeTaskId !== null) s.setActive(s.activeTaskId)
+      else useAppStore.setState({ gitActive: false })
+      focusActiveTerminal()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [mode])
 
   useEffect(() => {
     if (projectId === null || project === undefined) {
@@ -252,16 +248,18 @@ export function GitFrame() {
   }, [projectId, project?.isGit, project?.dir, project?.name, activeMirrorDir])
 
   const repoArg =
-    project !== undefined && selectedRepoDir !== null && selectedRepoDir !== project.dir
+    project !== undefined && selectedRepoDir !== null && !samePath(selectedRepoDir, project.dir)
       ? selectedRepoDir
       : undefined
   const hasRepo = selectedRepoDir !== null
 
   const loadStatus = useCallback(
     (pid: string, rArg?: string) => {
+      const seq = ++statusSeqRef.current
       const p = rArg !== undefined ? window.cwb.gitStatus(pid, rArg) : window.cwb.gitStatus(pid)
       void p
         .then((r) => {
+          if (seq !== statusSeqRef.current) return
           if (r.ok) {
             setStatus(r.status)
             setStatusError('')
@@ -270,7 +268,10 @@ export function GitFrame() {
             setStatusError(r.error)
           }
         })
-        .catch((err: unknown) => setStatusError(errMsg(err)))
+        .catch((err: unknown) => {
+          if (seq !== statusSeqRef.current) return
+          setStatusError(errMsg(err))
+        })
     },
     []
   )
@@ -278,10 +279,10 @@ export function GitFrame() {
     if (projectId !== null && selectedRepoDir !== null) loadStatus(projectId, repoArg)
   }, [projectId, selectedRepoDir, repoArg, loadStatus])
 
-  /** 统一动作入口：执行 → 提示 → 状态/审查/日志全刷新 */
+  /** 统一动作入口：执行 → 提示（含完整错误回传）→ 状态/审查/日志/镜像全刷新 */
   const runAction = useCallback(
-    async (action: GitActionPayload): Promise<boolean> => {
-      if (projectId === null || selectedRepoDir === null) return false
+    async (action: GitActionPayload): Promise<{ ok: boolean; error?: string }> => {
+      if (projectId === null || selectedRepoDir === null) return { ok: false, error: 'no repo selected' }
       setBusy(true)
       try {
         const r =
@@ -289,28 +290,32 @@ export function GitFrame() {
             ? await window.cwb.gitAction(projectId, action, repoArg)
             : await window.cwb.gitAction(projectId, action)
         if (!r.ok) {
-          setNotice(r.error ?? 'git action failed')
-          return false
+          const msg = r.error ?? 'git action failed'
+          setNotice({ text: msg, isErr: true })
+          loadStatus(projectId, repoArg) // 失败后也重读状态（如 merge/rebase 冲突进入 inProgress）
+          return { ok: false, error: msg }
         }
-        setNotice(t('git.actionOk'))
+        setNotice({ text: t('git.actionOk'), isErr: false })
         loadStatus(projectId, repoArg)
         if (mode === 'worktree') void refreshReview()
+        if (activeMirrorDir !== undefined) void checkMirrorStatusFlow(projectId)
         window.dispatchEvent(new CustomEvent('cwb-git-refresh'))
-        return true
+        return { ok: true }
       } catch (err) {
-        setNotice(errMsg(err))
-        return false
+        const msg = errMsg(err)
+        setNotice({ text: msg, isErr: true })
+        return { ok: false, error: msg }
       } finally {
         setBusy(false)
       }
     },
-    [projectId, selectedRepoDir, repoArg, loadStatus, mode, refreshReview, t]
+    [projectId, selectedRepoDir, repoArg, loadStatus, mode, refreshReview, activeMirrorDir, checkMirrorStatusFlow, t]
   )
 
   useEffect(() => {
-    if (notice === '') return
+    if (notice === null) return
     if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
-    noticeTimer.current = window.setTimeout(() => setNotice(''), 4000)
+    noticeTimer.current = window.setTimeout(() => setNotice(null), notice.isErr ? 8000 : 4000)
     return () => {
       if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
     }
@@ -326,7 +331,7 @@ export function GitFrame() {
   const switchMode = (m: 'worktree' | 'history'): void => {
     if (selectedRepoDir === null) return
     if (m === 'worktree') {
-      if (reviewState !== null && reviewState.projectId === projectId && reviewState.cwd === selectedRepoDir) {
+      if (reviewState !== null && reviewState.projectId === projectId && samePath(reviewState.cwd, selectedRepoDir)) {
         activateReview()
       } else {
         void openReview(projectId, selectedRepoDir)
@@ -392,7 +397,7 @@ export function GitFrame() {
             onClick={() => switchMode('worktree')}
           >
             {t('git.mode.worktree')}
-            {reviewState?.projectId === projectId && reviewState.cwd === selectedRepoDir && reviewState.files.length > 0
+            {reviewState?.projectId === projectId && samePath(reviewState.cwd, selectedRepoDir) && reviewState.files.length > 0
               ? ` (${reviewState.files.length})`
               : ''}
           </button>
@@ -490,6 +495,40 @@ export function GitFrame() {
           <span className="mono git-topo-meta">autocrlf=false · updateInstead</span>
         </div>
       )}
+      {status?.inProgress !== undefined && (
+        <div className="git-conflict-banner" role="status" data-testid="git-conflict-banner">
+          <span>
+            ⚠ {t('git.inProgressBanner', { op: status.inProgress, n: String(status.conflictCount ?? 0) })}
+          </span>
+          <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            className="btn small primary"
+            disabled={busy}
+            onClick={() => void runAction({ op: 'continueOp', kind: status.inProgress! })}
+          >
+            {t('git.continueOp', { op: status.inProgress })}
+          </button>
+          <button
+            type="button"
+            className="btn small danger"
+            disabled={busy}
+            onClick={() => {
+              const kind = status.inProgress!
+              setDialog({
+                kind: 'confirm',
+                title: t('git.abortOp', { op: kind }),
+                message: t('git.inProgressBanner', { op: kind, n: String(status.conflictCount ?? 0) }),
+                confirmLabel: t('git.abortOp', { op: kind }),
+                danger: true,
+                action: { op: 'abortOp', kind }
+              })
+            }}
+          >
+            {t('git.abortOp', { op: status.inProgress })}
+          </button>
+        </div>
+      )}
       {statusError !== '' && <p className="inline-error git-status-err" role="alert">{statusError}</p>}
       <div className="git-body">
         {reposLoading ? (
@@ -498,18 +537,44 @@ export function GitFrame() {
           <p className="inline-error git-status-err" role="alert">{reposError}</p>
         ) : !hasRepo ? (
           <p className="git-hint" data-testid="git-no-repos">{t('git.noReposInDir')}</p>
-        ) : mode === 'worktree' ? (
-          <DiffReview />
         ) : (
-          <GitHistory projectId={projectId} repoArg={repoArg} status={status} statusError={statusError} busy={busy} runAction={runAction} openDialog={setDialog} localOf={localOf} onOpenWorktree={() => switchMode('worktree')} />
+          <>
+            {mode === 'worktree' && (
+              <DiffReview
+                status={status}
+                onActionDone={() => {
+                  if (selectedRepoDir !== null) loadStatus(projectId, repoArg)
+                  if (activeMirrorDir !== undefined) void checkMirrorStatusFlow(projectId)
+                }}
+              />
+            )}
+            <div style={{ display: mode === 'history' ? 'flex' : 'none', flex: 1, minHeight: 0, minWidth: 0 }}>
+              <GitHistory
+                projectId={projectId}
+                repoArg={repoArg}
+                status={status}
+                statusError={statusError}
+                busy={busy}
+                runAction={runAction}
+                openDialog={setDialog}
+                localOf={localOf}
+                onOpenWorktree={() => switchMode('worktree')}
+              />
+            </div>
+          </>
         )}
       </div>
       {/* 底栏状态与实时反馈条（design/git-workbench-v2.html） */}
       <div className="git-status-bar">
-        <span className={`git-status-dot${statusError !== '' ? ' err' : busy ? ' busy' : ''}`} />
-        {notice !== '' ? (
-          <span className="git-notice-inline mono" role="status" data-testid="git-notice">
-            {notice}
+        <span className={`git-status-dot${statusError !== '' || notice?.isErr === true ? ' err' : busy ? ' busy' : ''}`} />
+        {notice !== null ? (
+          <span
+            className={`git-notice-inline mono${notice.isErr ? ' err' : ''}`}
+            role="status"
+            data-testid="git-notice"
+            title={notice.text}
+          >
+            {notice.text}
           </span>
         ) : (
           <span className="mono">
@@ -526,7 +591,6 @@ export function GitFrame() {
           status={status}
           close={() => setDialog(null)}
           runAction={runAction}
-          reloadStatus={() => { if (selectedRepoDir !== null) loadStatus(projectId, repoArg) }}
         />
       )}
     </div>
@@ -541,7 +605,7 @@ interface GitHistoryProps {
   status: GitRepoStatus | null
   statusError: string
   busy: boolean
-  runAction: (a: GitActionPayload) => Promise<boolean>
+  runAction: (a: GitActionPayload) => Promise<{ ok: boolean; error?: string }>
   openDialog: (d: DialogState) => void
   localOf: (remoteName: string) => string
   /** v2.2.6（用户实测：历史模式缺未提交变更入口）：点击工作区卡片 → 切工作区模式 */
@@ -554,6 +618,7 @@ function GitHistory(props: GitHistoryProps) {
   const [commits, setCommits] = useState<GitCommitInfo[]>([])
   const [logError, setLogError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [logLimit, setLogLimit] = useState(200)
   const [filter, setFilter] = useState('')
   const [branchFilter, setBranchFilter] = useState('')
   /** v2.2.7（用户需求）：分支过滤——null=--all 全分支；分支右键「查看提交记录」设置 */
@@ -563,38 +628,65 @@ function GitHistory(props: GitHistoryProps) {
   const [detailLoading, setDetailLoading] = useState(false)
   /** v2.2.5：详情加载失败显性化（此前静默空面板——用户无从得知原因） */
   const [detailError, setDetailError] = useState('')
-  const [fileDiff, setFileDiff] = useState<{ hash: string; path: string; detail: DiffFileDetail } | null>(null)
+  const [fileDiff, setFileDiff] = useState<{
+    hash: string
+    path: string
+    loading: boolean
+    error?: string
+    detail?: DiffFileDetail
+  } | null>(null)
   const [ctxBranch, setCtxBranch] = useState<{ x: number; y: number; name: string; isRemote: boolean } | null>(null)
   const [ctxCommit, setCtxCommit] = useState<{ x: number; y: number; hash: string } | null>(null)
   const nullBtnRef = useRef<HTMLButtonElement>(null)
+  const logSeqRef = useRef(0)
+  const detailSeqRef = useRef(0)
+  const diffSeqRef = useRef(0)
+
+  const localBranchSet = useMemo(
+    () => new Set((status?.branches ?? []).filter((b) => !b.isRemote).map((b) => b.name)),
+    [status?.branches]
+  )
+  const remoteNameSet = useMemo(
+    () => new Set((status?.remotes ?? []).map((r) => r.name)),
+    [status?.remotes]
+  )
 
   useEffect(() => {
     setSel(null)
     setLogBranch(null)
+    setLogLimit(200)
     setDetail(null)
     setDetailError('')
     setFileDiff(null)
   }, [projectId, repoArg])
 
   const loadLog = useCallback((): void => {
+    const seq = ++logSeqRef.current
     setLoading(true)
+    const limitArg = logLimit === 200 ? undefined : logLimit
     const p =
       repoArg !== undefined
-        ? window.cwb.gitLog(projectId, undefined, logBranch ?? undefined, repoArg)
-        : window.cwb.gitLog(projectId, undefined, logBranch ?? undefined)
+        ? window.cwb.gitLog(projectId, limitArg, logBranch ?? undefined, repoArg)
+        : window.cwb.gitLog(projectId, limitArg, logBranch ?? undefined)
     void p
       .then((r) => {
+        if (seq !== logSeqRef.current) return
         if (r.ok) {
           setCommits(r.commits)
           setLogError('')
-          // v2.2.5（用户实测反馈：右栏要立即可见）——进入即自动选中首个提交，
-          // 详情/变更文件/diff 入口不再藏 behind 空提示；刷新保留原选中
-          setSel((prev) => prev ?? r.commits[0]?.hash ?? null)
+          setSel((prev) =>
+            prev !== null && r.commits.some((c) => c.hash === prev) ? prev : (r.commits[0]?.hash ?? null)
+          )
         } else setLogError(r.error)
       })
-      .catch((err: unknown) => setLogError(errMsg(err)))
-      .finally(() => setLoading(false))
-  }, [projectId, repoArg, logBranch])
+      .catch((err: unknown) => {
+        if (seq !== logSeqRef.current) return
+        setLogError(errMsg(err))
+      })
+      .finally(() => {
+        if (seq === logSeqRef.current) setLoading(false)
+      })
+  }, [projectId, repoArg, logBranch, logLimit])
 
   useEffect(loadLog, [loadLog])
   useEffect(() => {
@@ -608,6 +700,7 @@ function GitHistory(props: GitHistoryProps) {
       setDetail(null)
       return
     }
+    const seq = ++detailSeqRef.current
     setDetailLoading(true)
     const p =
       repoArg !== undefined
@@ -615,6 +708,7 @@ function GitHistory(props: GitHistoryProps) {
         : window.cwb.gitCommitDetail(projectId, sel)
     void p
       .then((r) => {
+        if (seq !== detailSeqRef.current) return
         if (r.ok) {
           setDetailError('')
           setDetail({ hash: sel, message: r.message, author: r.author, date: r.date, files: r.files })
@@ -624,20 +718,32 @@ function GitHistory(props: GitHistoryProps) {
         }
       })
       .catch((e: unknown) => {
+        if (seq !== detailSeqRef.current) return
         setDetailError(errMsg(e))
         setDetail({ hash: sel, message: '', author: '', date: '', files: [] })
       })
-      .finally(() => setDetailLoading(false))
+      .finally(() => {
+        if (seq === detailSeqRef.current) setDetailLoading(false)
+      })
   }, [sel, projectId, repoArg])
 
   const openFileDiff = (hash: string, path: string): void => {
+    const seq = ++diffSeqRef.current
+    setFileDiff({ hash, path, loading: true })
     const p =
       repoArg !== undefined
         ? window.cwb.gitCommitFileDiff(projectId, hash, path, repoArg)
         : window.cwb.gitCommitFileDiff(projectId, hash, path)
-    void p.then((r) => {
-      if (r.ok) setFileDiff({ hash, path, detail: r.detail })
-    })
+    void p
+      .then((r) => {
+        if (seq !== diffSeqRef.current) return
+        if (r.ok) setFileDiff({ hash, path, loading: false, detail: r.detail })
+        else setFileDiff({ hash, path, loading: false, error: r.error })
+      })
+      .catch((err: unknown) => {
+        if (seq !== diffSeqRef.current) return
+        setFileDiff({ hash, path, loading: false, error: errMsg(err) })
+      })
   }
 
   const bkw = branchFilter.trim().toLowerCase()
@@ -690,16 +796,15 @@ function GitHistory(props: GitHistoryProps) {
         onClick: () => openDialog({ kind: 'merge', branch: name })
       })
     }
-    out.push({ label: t('git.pull'), onClick: () => openDialog({ kind: 'pull' }) })
-    out.push({ label: t('git.pushBtn'), onClick: () => openDialog({ kind: 'push' }) })
+    if (current) {
+      out.push({ label: t('git.pull'), onClick: () => openDialog({ kind: 'pull' }) })
+      out.push({ label: t('git.pushBtn'), onClick: () => openDialog({ kind: 'push' }) })
+    }
     if (!isRemote && !current) {
       out.push({
         label: t('git.deleteBranch'),
         danger: true,
-        onClick: () => {
-          const unmerged = window.confirm(t('git.deleteUnmerged', { name }))
-          void runAction({ op: 'deleteBranch', branch: name, force: unmerged })
-        }
+        onClick: () => openDialog({ kind: 'deleteBranch', branch: name })
       })
     }
     return out
@@ -740,7 +845,6 @@ function GitHistory(props: GitHistoryProps) {
                 className={isCur ? 'git-branch-row current' : 'git-branch-row'}
                 data-testid="git-branch"
                 data-branch={b.name}
-                onClick={() => setSel(null)}
                 onContextMenu={(e) => {
                   e.preventDefault()
                   setCtxBranch({ x: e.clientX, y: e.clientY, name: b.name, isRemote: b.isRemote })
@@ -867,7 +971,9 @@ function GitHistory(props: GitHistoryProps) {
           {!loading && logError !== '' && <p className="inline-error">{logError}</p>}
           {!loading && logError === '' && shown.length === 0 && <p className="muted git-hint">{t('git.emptyLog')}</p>}
           {shown.map((c) => {
-            const refPills = parseCommitRefs(c.refs)
+            const allRefs = parseCommitRefs(c.refs, localBranchSet, remoteNameSet)
+            const visibleRefs = allRefs.slice(0, 3)
+            const hiddenRefCount = allRefs.length - visibleRefs.length
             return (
               <div
                 key={c.hash}
@@ -882,13 +988,21 @@ function GitHistory(props: GitHistoryProps) {
               >
                 <CommitGraphSvg graph={c.graph} selected={sel === c.hash} />
                 <span className="git-commit-hash mono">{c.short}</span>
-                {refPills.length > 0 && (
+                {visibleRefs.length > 0 && (
                   <span className="git-ref-pills">
-                    {refPills.map((rp) => (
+                    {visibleRefs.map((rp) => (
                       <span key={`${rp.kind}-${rp.label}`} className={`git-ref-pill ${rp.kind}`} title={rp.label}>
                         {rp.label}
                       </span>
                     ))}
+                    {hiddenRefCount > 0 && (
+                      <span
+                        className="git-ref-pill more"
+                        title={allRefs.slice(3).map((r) => r.label).join(', ')}
+                      >
+                        +{hiddenRefCount}
+                      </span>
+                    )}
                   </span>
                 )}
                 <span className="git-commit-msg" title={c.subject}>
@@ -899,6 +1013,15 @@ function GitHistory(props: GitHistoryProps) {
               </div>
             )
           })}
+          {!loading && logError === '' && commits.length >= logLimit && logLimit < 1000 && (
+            <button
+              type="button"
+              className="btn small git-load-more"
+              onClick={() => setLogLimit((n) => Math.min(1000, n + 200))}
+            >
+              {t('git.loadMore')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -922,26 +1045,34 @@ function GitHistory(props: GitHistoryProps) {
                   className="git-act-btn"
                   title={t('git.cherryPick')}
                   disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(t('git.cherryPickConfirm', { hash: detail.hash.slice(0, 8) }))) {
-                      void runAction({ op: 'cherryPick', hash: detail.hash })
-                    }
-                  }}
+                  onClick={() =>
+                    openDialog({
+                      kind: 'confirm',
+                      title: t('git.cherryPick'),
+                      message: t('git.cherryPickConfirm', { hash: detail.hash.slice(0, 8) }),
+                      confirmLabel: t('git.cherryPick'),
+                      action: { op: 'cherryPick', hash: detail.hash }
+                    })
+                  }
                 >
-                  Cherry-pick
+                  {t('git.cherryPick')}
                 </button>
                 <button
                   type="button"
                   className="git-act-btn"
                   title={t('git.v2.revert')}
                   disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(`${t('git.v2.revert')} ${detail.hash.slice(0, 8)}?`)) {
-                      void runAction({ op: 'revert', hash: detail.hash })
-                    }
-                  }}
+                  onClick={() =>
+                    openDialog({
+                      kind: 'confirm',
+                      title: t('git.v2.revert'),
+                      message: `${t('git.v2.revert')} ${detail.hash.slice(0, 8)}?`,
+                      confirmLabel: t('git.v2.revert'),
+                      action: { op: 'revert', hash: detail.hash }
+                    })
+                  }
                 >
-                  ↩ Revert
+                  ↩ {t('git.v2.revert')}
                 </button>
                 <button
                   type="button"
@@ -949,7 +1080,7 @@ function GitHistory(props: GitHistoryProps) {
                   title={t('git.copyHash')}
                   onClick={() => void window.cwb.clipboardWriteText(detail.hash).catch(() => {})}
                 >
-                  复制 Hash
+                  {t('git.copyHash')}
                 </button>
               </div>
             </div>
@@ -1003,11 +1134,25 @@ function GitHistory(props: GitHistoryProps) {
           items={[
             {
               label: t('git.cherryPick'),
-              onClick: () => {
-                if (window.confirm(t('git.cherryPickConfirm', { hash: ctxCommit.hash.slice(0, 8) }))) {
-                  void runAction({ op: 'cherryPick', hash: ctxCommit.hash })
-                }
-              }
+              onClick: () =>
+                openDialog({
+                  kind: 'confirm',
+                  title: t('git.cherryPick'),
+                  message: t('git.cherryPickConfirm', { hash: ctxCommit.hash.slice(0, 8) }),
+                  confirmLabel: t('git.cherryPick'),
+                  action: { op: 'cherryPick', hash: ctxCommit.hash }
+                })
+            },
+            {
+              label: t('git.v2.revert'),
+              onClick: () =>
+                openDialog({
+                  kind: 'confirm',
+                  title: t('git.v2.revert'),
+                  message: `${t('git.v2.revert')} ${ctxCommit.hash.slice(0, 8)}?`,
+                  confirmLabel: t('git.v2.revert'),
+                  action: { op: 'revert', hash: ctxCommit.hash }
+                })
             },
             { label: t('git.copyShortHash'), onClick: () => void window.cwb.clipboardWriteText(ctxCommit.hash.slice(0, 8)).catch(() => {}) },
             { label: t('git.copyHash'), onClick: () => void window.cwb.clipboardWriteText(ctxCommit.hash).catch(() => {}) }
@@ -1015,40 +1160,55 @@ function GitHistory(props: GitHistoryProps) {
         />
       )}
 
-      {/* 提交文件 diff 弹窗（DiffFileDetail——审查视图同款数据） */}
+      {/* 提交文件 diff 弹窗（复用 GitOverlay：支持 Esc/遮罩/× 关闭 + 行号/符号/截断提示） */}
       {fileDiff !== null && (
-        <div className="git-dialog-overlay" role="dialog" aria-label={fileDiff.path}>
-          <div className="git-dialog-card git-filediff-card">
-            <p className="git-dialog-title">
-              <code>{fileDiff.hash.slice(0, 8)}</code> · {fileDiff.path}
-            </p>
-            <div className="git-filediff-body">
-              {fileDiff.detail.binary ? (
-                <p className="muted git-hint">{t('review.binary')}</p>
-              ) : fileDiff.detail.hunks.length === 0 ? (
-                <p className="muted git-hint">{t('git.noDiff')}</p>
-              ) : (
-                fileDiff.detail.hunks.map((h, i) => (
-                  <pre key={i} className="git-hunk">
-                    <span className="dl-hunk">{h.header}
-{'\n'}</span>
-                    {h.lines.map((l, j) => (
-                      <span key={j} className={l.type === 'add' ? 'dl-add' : l.type === 'del' ? 'dl-del' : 'dl-ctx'}>
-                        {l.text}
-                        {'\n'}
+        <GitOverlay
+          onClose={() => setFileDiff(null)}
+          label={fileDiff.path}
+          cardClassName="git-filediff-card"
+        >
+          <p className="git-dialog-title">
+            <code>{fileDiff.hash.slice(0, 8)}</code> · {fileDiff.path}
+            {fileDiff.detail?.truncated === true && (
+              <span className="diff-truncated">{t('review.truncated')}</span>
+            )}
+          </p>
+          <div className="git-filediff-body">
+            {fileDiff.loading ? (
+              <p className="muted git-hint">{t('common.loading')}</p>
+            ) : fileDiff.error !== undefined ? (
+              <p className="git-dialog-err mono" role="alert">{fileDiff.error}</p>
+            ) : fileDiff.detail === undefined || fileDiff.detail.binary ? (
+              <p className="muted git-hint">{t('review.binary')}</p>
+            ) : fileDiff.detail.hunks.length === 0 ? (
+              <p className="muted git-hint">{t('git.noDiff')}</p>
+            ) : (
+              fileDiff.detail.hunks.map((h, i) => (
+                <div key={i} className="git-hunk">
+                  <div className="dl-hunk">{h.header}</div>
+                  {h.lines.map((l, j) => (
+                    <div
+                      key={j}
+                      className={`git-hunk-line ${l.type === 'add' ? 'dl-add' : l.type === 'del' ? 'dl-del' : 'dl-ctx'}`}
+                    >
+                      <span className="git-hunk-no">{l.oldNo ?? ''}</span>
+                      <span className="git-hunk-no">{l.newNo ?? ''}</span>
+                      <span className="git-hunk-sign" aria-hidden="true">
+                        {l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}
                       </span>
-                    ))}
-                  </pre>
-                ))
-              )}
-            </div>
-            <div className="git-dialog-actions">
-              <button type="button" className="btn" onClick={() => setFileDiff(null)}>
-                {t('common.close')}
-              </button>
-            </div>
+                      <span>{l.text}</span>
+                    </div>
+                  ))}
+                </div>
+              ))
+            )}
           </div>
-        </div>
+          <div className="git-dialog-actions">
+            <button type="button" className="btn" onClick={() => setFileDiff(null)}>
+              {t('common.close')}
+            </button>
+          </div>
+        </GitOverlay>
       )}
       {busy && <p className="git-busy" role="status">{t('git.busy')}</p>}
     </div>
@@ -1063,44 +1223,58 @@ type DialogState =
   | { kind: 'push' }
   | { kind: 'merge'; branch: string }
   | { kind: 'newBranch'; base?: string }
+  | { kind: 'deleteBranch'; branch: string }
   | { kind: 'stash' }
   | { kind: 'remotes' }
+  | {
+      kind: 'confirm'
+      title: string
+      message: string
+      confirmLabel: string
+      danger?: boolean
+      action: GitActionPayload
+    }
 
 interface GitDialogProps {
   state: Exclude<DialogState, null>
   projectId: string
   status: GitRepoStatus | null
   close: () => void
-  runAction: (a: GitActionPayload) => Promise<boolean>
-  reloadStatus: () => void
+  runAction: (a: GitActionPayload) => Promise<{ ok: boolean; error?: string }>
 }
 
 function GitDialog(props: GitDialogProps) {
   const t = useI18n()
-  const { state, close, runAction, status, reloadStatus } = props
+  const { state, close, runAction, status } = props
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   /** 模式单选（合并/拉取） */
   const [mergeMode, setMergeMode] = useState<'default' | 'ff-only' | 'no-ff'>('default')
   const [pullMode, setPullMode] = useState<'default' | 'rebase' | 'ff-only'>('default')
   const [pushForce, setPushForce] = useState(false)
+  const [pushForceArmed, setPushForceArmed] = useState(false)
+  const [deleteForce, setDeleteForce] = useState(false)
   const [branchName, setBranchName] = useState('')
   const [branchBase, setBranchBase] = useState('')
   const [stashMsg, setStashMsg] = useState('')
   const [remoteName, setRemoteName] = useState('')
   const [remoteUrl, setRemoteUrl] = useState('')
   const [remoteEdit, setRemoteEdit] = useState<{ name: string; url: string } | null>(null)
+  const [inlineConfirm, setInlineConfirm] = useState<{
+    message: string
+    action: GitActionPayload
+  } | null>(null)
 
   const act = async (a: GitActionPayload, after?: () => void): Promise<void> => {
     setBusy(true)
     setError('')
-    const ok = await runAction(a)
+    const res = await runAction(a)
     setBusy(false)
-    if (ok) {
+    if (res.ok) {
       after?.()
       close()
     } else {
-      setError(t('git.actionFailed'))
+      setError(res.error ?? t('git.actionFailed'))
     }
   }
 
@@ -1115,12 +1289,12 @@ function GitDialog(props: GitDialogProps) {
       </button>
     </div>
   )
-  const errBar = error !== '' ? <p className="inline-error" role="alert">{error}</p> : null
+  const errBar = error !== '' ? <pre className="git-dialog-err mono" role="alert">{error}</pre> : null
 
   switch (state.kind) {
     case 'pull':
       return (
-        <GitOverlay onClose={close} label={t('git.pullTitle')}>
+        <GitOverlay onClose={close} busy={busy} label={t('git.pullTitle')}>
           {title(t('git.pullTitle'))}
           <div className="git-radio" role="radiogroup" aria-label={t('git.pullModeLabel')}>
             {(['default', 'rebase', 'ff-only'] as const).map((m) => (
@@ -1136,33 +1310,53 @@ function GitDialog(props: GitDialogProps) {
       )
     case 'push':
       return (
-        <GitOverlay onClose={close} label={t('git.pushTitle')}>
+        <GitOverlay onClose={close} busy={busy} label={t('git.pushTitle')}>
           {title(t('git.pushTitle'))}
           <p className="muted git-dialog-hint">{t('git.pushHint')}</p>
           <label className="git-check">
-            <input type="checkbox" checked={pushForce} onChange={(e) => setPushForce(e.target.checked)} data-testid="git-push-force" />
+            <input
+              type="checkbox"
+              checked={pushForce}
+              onChange={(e) => {
+                setPushForce(e.target.checked)
+                setPushForceArmed(false)
+              }}
+              data-testid="git-push-force"
+            />
             {t('git.pushForce')}
           </label>
           {pushForce && <p className="inline-error" role="alert">{t('git.pushForceWarn')}</p>}
+          {pushForceArmed && (
+            <p className="inline-error" role="alert" data-testid="git-push-force-confirm">
+              {t('git.pushForceConfirm')}
+            </p>
+          )}
           {errBar}
-          {actions(t('git.pushConfirm'), () => {
-            if (pushForce && !window.confirm(t('git.pushForceConfirm'))) return
-            const cur = status?.current ?? ''
-            const curInfo = status?.branches.find((b) => b.name === cur)
-            const firstRemote = status?.remotes[0]?.name
-            void act({
-              op: 'push',
-              force: pushForce,
-              remote: curInfo?.upstream !== undefined || firstRemote === undefined ? undefined : firstRemote,
-              branch: curInfo?.upstream !== undefined ? undefined : cur,
-              setUpstream: curInfo?.upstream === undefined && firstRemote !== undefined && cur !== ''
-            })
-          }, pushForce)}
+          {actions(
+            pushForceArmed ? t('git.confirmBtn') : t('git.pushConfirm'),
+            () => {
+              if (pushForce && !pushForceArmed) {
+                setPushForceArmed(true)
+                return
+              }
+              const cur = status?.current ?? ''
+              const curInfo = status?.branches.find((b) => b.name === cur)
+              const firstRemote = status?.remotes[0]?.name
+              void act({
+                op: 'push',
+                force: pushForce,
+                remote: curInfo?.upstream !== undefined || firstRemote === undefined ? undefined : firstRemote,
+                branch: curInfo?.upstream !== undefined ? undefined : cur,
+                setUpstream: curInfo?.upstream === undefined && firstRemote !== undefined && cur !== ''
+              })
+            },
+            pushForce
+          )}
         </GitOverlay>
       )
     case 'merge':
       return (
-        <GitOverlay onClose={close} label={t('git.mergeTitle', { name: state.branch })}>
+        <GitOverlay onClose={close} busy={busy} label={t('git.mergeTitle', { name: state.branch })}>
           {title(t('git.mergeTitle', { name: state.branch }))}
           <div className="git-radio" role="radiogroup" aria-label={t('git.mergeModeLabel')}>
             {(['default', 'ff-only', 'no-ff'] as const).map((m) => (
@@ -1176,9 +1370,14 @@ function GitDialog(props: GitDialogProps) {
           {actions(t('git.mergeConfirm'), () => void act({ op: 'merge', branch: state.branch, mode: mergeMode }))}
         </GitOverlay>
       )
-    case 'newBranch':
+    case 'newBranch': {
+      const submitNewBranch = (): void => {
+        if (branchName.trim() === '') return
+        const resolvedBase = branchBase.trim() === '' ? (state.base ?? undefined) : branchBase.trim()
+        void act({ op: 'createBranch', name: branchName.trim(), base: resolvedBase })
+      }
       return (
-        <GitOverlay onClose={close} label={t('git.newBranchTitle')}>
+        <GitOverlay onClose={close} busy={busy} label={t('git.newBranchTitle')}>
           {title(t('git.newBranchTitle'))}
           <label className="git-field-label" htmlFor="git-new-branch-name">{t('git.branchNameLabel')}</label>
           <input
@@ -1189,7 +1388,7 @@ function GitDialog(props: GitDialogProps) {
             onChange={(e) => setBranchName(e.target.value)}
             data-testid="git-new-branch-name"
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && branchName.trim() !== '') void act({ op: 'createBranch', name: branchName.trim(), base: branchBase.trim() === '' ? undefined : branchBase.trim() })
+              if (e.key === 'Enter') submitNewBranch()
             }}
           />
           <label className="git-field-label" htmlFor="git-new-branch-base">{t('git.branchBaseLabel')}</label>
@@ -1199,14 +1398,49 @@ function GitDialog(props: GitDialogProps) {
             placeholder={state.base ?? status?.current ?? ''}
             value={branchBase}
             onChange={(e) => setBranchBase(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submitNewBranch()
+            }}
           />
           {errBar}
-          {actions(t('git.newBranchConfirm'), () => void act({ op: 'createBranch', name: branchName.trim(), base: branchBase.trim() === '' ? (state.base ?? undefined) : branchBase.trim() }))}
+          {actions(t('git.newBranchConfirm'), submitNewBranch)}
+        </GitOverlay>
+      )
+    }
+    case 'deleteBranch':
+      return (
+        <GitOverlay onClose={close} busy={busy} label={t('git.deleteBranchTitle', { name: state.branch })}>
+          {title(t('git.deleteBranchTitle', { name: state.branch }))}
+          <label className="git-check">
+            <input
+              type="checkbox"
+              checked={deleteForce}
+              onChange={(e) => setDeleteForce(e.target.checked)}
+              data-testid="git-delete-force"
+            />
+            {t('git.deleteForceCheck')}
+          </label>
+          {deleteForce && <p className="inline-error" role="alert">{t('git.deleteForceWarn')}</p>}
+          {errBar}
+          {actions(
+            t('git.deleteBranch'),
+            () => void act({ op: 'deleteBranch', branch: state.branch, force: deleteForce }),
+            true
+          )}
+        </GitOverlay>
+      )
+    case 'confirm':
+      return (
+        <GitOverlay onClose={close} busy={busy} label={state.title}>
+          {title(state.title)}
+          <p className="git-dialog-hint">{state.message}</p>
+          {errBar}
+          {actions(state.confirmLabel, () => void act(state.action), state.danger)}
         </GitOverlay>
       )
     case 'stash':
       return (
-        <GitOverlay onClose={close} label={t('git.stashTitle')}>
+        <GitOverlay onClose={close} busy={busy} label={t('git.stashTitle')}>
           {title(t('git.stashTitle'))}
           <div className="git-stash-list">
             {(status?.stashes ?? []).map((st) => (
@@ -1225,9 +1459,12 @@ function GitDialog(props: GitDialogProps) {
                   type="button"
                   className="btn small danger"
                   disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(t('git.stashDropConfirm', { n: String(st.index) }))) void act({ op: 'stashDrop', index: st.index })
-                  }}
+                  onClick={() =>
+                    setInlineConfirm({
+                      message: t('git.stashDropConfirm', { n: String(st.index) }),
+                      action: { op: 'stashDrop', index: st.index }
+                    })
+                  }
                 >
                   {t('common.remove')}
                 </button>
@@ -1235,6 +1472,28 @@ function GitDialog(props: GitDialogProps) {
             ))}
             {(status?.stashes ?? []).length === 0 && <p className="muted git-hint">{t('git.stashEmpty')}</p>}
           </div>
+          {inlineConfirm !== null && (
+            <div className="git-dialog-err" role="alert">
+              <div>{inlineConfirm.message}</div>
+              <div className="git-dialog-actions" style={{ marginTop: 6 }}>
+                <button type="button" className="btn small" disabled={busy} onClick={() => setInlineConfirm(null)}>
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="btn small danger"
+                  disabled={busy}
+                  onClick={() => {
+                    const target = inlineConfirm.action
+                    setInlineConfirm(null)
+                    void act(target)
+                  }}
+                >
+                  {t('common.remove')}
+                </button>
+              </div>
+            </div>
+          )}
           <label className="git-field-label" htmlFor="git-stash-msg">{t('git.stashMsgLabel')}</label>
           <div className="git-stash-push">
             <input id="git-stash-msg" className="git-dialog-input" value={stashMsg} onChange={(e) => setStashMsg(e.target.value)} data-testid="git-stash-msg" />
@@ -1242,7 +1501,7 @@ function GitDialog(props: GitDialogProps) {
               type="button"
               className="btn primary"
               disabled={busy}
-              onClick={() => void act({ op: 'stashPush', message: stashMsg.trim() === '' ? undefined : stashMsg.trim() }, reloadStatus)}
+              onClick={() => void act({ op: 'stashPush', message: stashMsg.trim() === '' ? undefined : stashMsg.trim() })}
             >
               {t('git.stashPush')}
             </button>
@@ -1252,7 +1511,7 @@ function GitDialog(props: GitDialogProps) {
       )
     case 'remotes':
       return (
-        <GitOverlay onClose={close} label={t('git.remoteTitle')}>
+        <GitOverlay onClose={close} busy={busy} label={t('git.remoteTitle')}>
           {title(t('git.remoteTitle'))}
           <div className="git-remote-list">
             {(status?.remotes ?? []).map((r) => (
@@ -1276,9 +1535,12 @@ function GitDialog(props: GitDialogProps) {
                   type="button"
                   className="btn small danger"
                   disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(t('git.remoteRemoveConfirm', { name: r.name }))) void act({ op: 'remoteRemove', name: r.name }, reloadStatus)
-                  }}
+                  onClick={() =>
+                    setInlineConfirm({
+                      message: t('git.remoteRemoveConfirm', { name: r.name }),
+                      action: { op: 'remoteRemove', name: r.name }
+                    })
+                  }
                 >
                   {t('common.remove')}
                 </button>
@@ -1286,6 +1548,28 @@ function GitDialog(props: GitDialogProps) {
             ))}
             {(status?.remotes ?? []).length === 0 && <p className="muted git-hint">{t('git.remoteEmpty')}</p>}
           </div>
+          {inlineConfirm !== null && (
+            <div className="git-dialog-err" role="alert">
+              <div>{inlineConfirm.message}</div>
+              <div className="git-dialog-actions" style={{ marginTop: 6 }}>
+                <button type="button" className="btn small" disabled={busy} onClick={() => setInlineConfirm(null)}>
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="btn small danger"
+                  disabled={busy}
+                  onClick={() => {
+                    const target = inlineConfirm.action
+                    setInlineConfirm(null)
+                    void act(target)
+                  }}
+                >
+                  {t('common.remove')}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="git-remote-form">
             <input
               className="git-dialog-input"
@@ -1310,8 +1594,7 @@ function GitDialog(props: GitDialogProps) {
                 void act(
                   isEdit
                     ? { op: 'remoteSetUrl', name: remoteName.trim(), url: remoteUrl.trim() }
-                    : { op: 'remoteAdd', name: remoteName.trim(), url: remoteUrl.trim() },
-                  reloadStatus
+                    : { op: 'remoteAdd', name: remoteName.trim(), url: remoteUrl.trim() }
                 )
               }}
             >
@@ -1324,19 +1607,40 @@ function GitDialog(props: GitDialogProps) {
   }
 }
 
-/** 弹窗外壳：Esc 关闭 + overlay 点击关闭（busy 时锁） */
-function GitOverlay({ children, onClose, label }: { children: ReactNode; onClose: () => void; label: string }): ReactElement {
+/** 弹窗外壳：接入全局 Esc 栈（防穿透关 DiffReview）+ busy 锁定 + 遮罩点击与 × 关闭 */
+function GitOverlay({
+  children,
+  onClose,
+  label,
+  busy = false,
+  cardClassName = ''
+}: {
+  children: ReactNode
+  onClose: () => void
+  label: string
+  busy?: boolean
+  cardClassName?: string
+}): ReactElement {
   const t = useI18n()
   const cardRef = useRef<HTMLDivElement>(null)
-  // 2026-11-30 真机验收：stash/远程弹窗没有取消按钮，且开弹窗时焦点留在覆层外的触发按钮上——
-  // Esc（onKeyDown 只收覆层内事件）、遮罩点击（原无 handler）、关闭 ×（原不存在）三条关闭途径
-  // 全失效，弹窗关不掉。补：开弹窗收焦（autofocus 输入框优先）、遮罩点击、统一关闭 ×。
+  const closeRef = useRef(onClose)
+  const busyRef = useRef(busy)
+  closeRef.current = onClose
+  busyRef.current = busy
+
   useEffect(() => {
     const card = cardRef.current
     if (card !== null && !card.contains(document.activeElement)) card.focus()
+    return pushEscape(() => {
+      if (!busyRef.current) closeRef.current()
+    })
   }, [])
+
   const onKeyDown = (e: React.KeyboardEvent): void => {
-    if (e.key === 'Escape') onClose()
+    if (e.key === 'Escape') {
+      e.stopPropagation()
+      if (!busy) onClose()
+    }
   }
   return (
     <div
@@ -1345,11 +1649,20 @@ function GitOverlay({ children, onClose, label }: { children: ReactNode; onClose
       aria-label={label}
       onKeyDown={onKeyDown}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget && !busy) onClose()
       }}
     >
-      <div className="git-dialog-card" ref={cardRef} tabIndex={-1}>
-        <button type="button" className="git-dialog-close" aria-label={t('common.close')} title={t('common.close')} onClick={onClose}>
+      <div className={`git-dialog-card${cardClassName !== '' ? ` ${cardClassName}` : ''}`} ref={cardRef} tabIndex={-1}>
+        <button
+          type="button"
+          className="git-dialog-close"
+          aria-label={t('common.close')}
+          title={t('common.close')}
+          disabled={busy}
+          onClick={() => {
+            if (!busy) onClose()
+          }}
+        >
           ×
         </button>
         {children}

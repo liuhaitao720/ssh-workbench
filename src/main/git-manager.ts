@@ -20,12 +20,14 @@
  */
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { posixQuote, type GitRunner } from './git-diff'
+import { isConflictXY, parseNumstatPath, posixQuote, unquoteGitPath, type GitRunner } from './git-diff'
 import type {
+  DiffFileEntry,
   GitBranchInfo,
   GitFileStatus,
   GitCommitFileInfo,
   GitCommitInfo,
+  GitInProgressOp,
   GitMergeMode,
   GitPullMode,
   GitRemoteInfo,
@@ -56,20 +58,22 @@ export function isSafeRemoteName(n: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(n)
 }
 
-/** 远程 URL：http(s)/ssh/git 协议头（无 shell 元字符注入面——args 数组直传） */
+/** 远程 URL：http(s)/ssh 协议头或任意安全用户名的 scp 形式（如 git@/ubuntu@host:repo.git） */
 export function isSafeRemoteUrl(u: string): boolean {
   return (
-    /^https?:\/\/\S{3,500}$/.test(u) || /^git@\S{3,500}$/.test(u) || /^ssh:\/\/\S{3,500}$/.test(u)
+    /^https?:\/\/\S{3,500}$/.test(u) ||
+    /^ssh:\/\/\S{3,500}$/.test(u) ||
+    /^[A-Za-z0-9._-]+@[A-Za-z0-9._:[\]-]+:\S{1,400}$/.test(u)
   )
 }
 
 // ── 命令构造（args 数组）──────────────────────────────────────────────
 
-/** 分支清单（本地+远程，含 upstream 与 ahead/behind 原文；refname 全名判归属——本地分支名可含 /） */
+/** 分支清单（本地+远程，含 upstream、track 与首行主题；refname 全名判归属——本地分支名可含 /） */
 export function branchesArgs(): string[] {
   return [
     'for-each-ref',
-    '--format=%(refname)%09%(refname:short)%09%(upstream:short)%09%(upstream:track)%09%(objectname:short)',
+    '--format=%(refname)%09%(refname:short)%09%(upstream:short)%09%(upstream:track)%09%(objectname:short)%09%(contents:subject)',
     'refs/heads',
     'refs/remotes'
   ]
@@ -136,7 +140,7 @@ export function parseTrack(track: string): { ahead?: number; behind?: number } {
 
 export function parseBranches(out: string, current: string): GitBranchInfo[] {
   const list: GitBranchInfo[] = []
-  for (const line of out.split('\n')) {
+  for (const line of out.split(/\r?\n/)) {
     if (line.trim() === '') continue
     const [refname, name, upstream, track, short] = line.split('\t')
     if (refname === undefined || name === undefined || name === '') continue
@@ -157,13 +161,27 @@ export function parseBranches(out: string, current: string): GitBranchInfo[] {
   return list
 }
 
+/** 从 branchesArgs 输出中提取当前分支最新提交首行（Amend 回填用，零额外往返） */
+export function parseHeadSubject(branchOut: string, current: string): string | undefined {
+  if (current === '' || current.startsWith('HEAD')) return undefined
+  for (const line of branchOut.split(/\r?\n/)) {
+    if (line.trim() === '') continue
+    const [refname, name, , , , ...subjectParts] = line.split('\t')
+    if (refname?.startsWith('refs/heads/') && name === current) {
+      const s = subjectParts.join('\t').trim()
+      return s !== '' ? s : undefined
+    }
+  }
+  return undefined
+}
+
 /**
  * log --graph 输出 → 提交行（graph ASCII 前缀原样保留，\x1f 后为字段）。
  * 纯曲线行（无 \x1f，如 `|\`）折入上一提交的 graph 后缀——渲染连续不断线。
  */
 export function parseLog(out: string): GitCommitInfo[] {
   const list: GitCommitInfo[] = []
-  for (const line of out.split('\n')) {
+  for (const line of out.split(/\r?\n/)) {
     if (line.trim() === '') continue
     const sep = line.indexOf('\x1f')
     if (sep < 0) {
@@ -189,7 +207,7 @@ export function parseLog(out: string): GitCommitInfo[] {
 
 /** show --name-status 输出：首组 \x1f 行=提交元数据，其后 X[\told\t]new 行 */
 export function parseCommitDetail(out: string): { message: string; author: string; date: string } {
-  const lines = out.split('\n')
+  const lines = out.split(/\r?\n/)
   let author = ''
   let date = ''
   const msgLines: string[] = []
@@ -211,33 +229,38 @@ export function parseCommitDetail(out: string): { message: string; author: strin
   return { author, date, message: msgLines.join('\n').trim() }
 }
 
-/** name-status 行（R100\told\tnew）→ 文件信息；非「状态字母+tab」行一律忽略 */
+/** name-status 行（R100\told\tnew）→ 文件信息；支持引号与八进制转义路径 */
 export function parseNameStatus(out: string): GitCommitFileInfo[] {
   const files: GitCommitFileInfo[] = []
-  for (const line of out.split('\n')) {
+  for (const line of out.split(/\r?\n/)) {
     if (!/^[ACDMRTUX]\d*\t/.test(line)) continue
     const parts = line.split('\t')
     const st = parts[0]!
     const status = st[0] as GitFileStatus
     if (status === 'R' || status === 'C') {
-      files.push({ oldPath: parts[1], path: parts[2] ?? '', status })
+      files.push({
+        oldPath: unquoteGitPath(parts[1] ?? ''),
+        path: unquoteGitPath(parts[2] ?? ''),
+        status
+      })
     } else {
-      files.push({ path: parts[1] ?? '', status })
+      files.push({ path: unquoteGitPath(parts[1] ?? ''), status })
     }
   }
   return files
 }
 
-/** numstat 行（±\t±\tpath）→ path → {add,del}（二进制 `-` 无值） */
+/** numstat 行（±\t±\tpath）→ path → {add,del}（支持二进制 `-` 与改名路径 `{a => b}`） */
 export function parseNumstatMap(out: string): Map<string, { add?: number; del?: number }> {
   const map = new Map<string, { add?: number; del?: number }>()
-  for (const line of out.split('\n')) {
+  for (const line of out.split(/\r?\n/)) {
     if (line.trim() === '' || line.includes('\x1f')) continue
     const parts = line.split('\t')
     if (parts.length < 3) continue
     const add = parts[0] === '-' ? undefined : Number(parts[0])
     const del = parts[1] === '-' ? undefined : Number(parts[1])
-    map.set(parts[2]!, { ...(add !== undefined ? { add } : {}), ...(del !== undefined ? { del } : {}) })
+    const path = parseNumstatPath(parts.slice(2).join('\t'))
+    map.set(path, { ...(add !== undefined ? { add } : {}), ...(del !== undefined ? { del } : {}) })
   }
   return map
 }
@@ -255,7 +278,7 @@ export function mergeStat(
 
 export function parseStashList(out: string): GitStashInfo[] {
   const list: GitStashInfo[] = []
-  for (const line of out.split('\n')) {
+  for (const line of out.split(/\r?\n/)) {
     if (line.trim() === '') continue
     const [gd, short, ...rest] = line.split('\x1f')
     const idx = /stash@\{(\d+)\}/.exec(gd ?? '')
@@ -267,7 +290,7 @@ export function parseStashList(out: string): GitStashInfo[] {
 
 export function parseRemotes(out: string): GitRemoteInfo[] {
   const map = new Map<string, GitRemoteInfo>()
-  for (const line of out.split('\n')) {
+  for (const line of out.split(/\r?\n/)) {
     const m = /^(\S+)\t(\S+) \((fetch|push)\)$/.exec(line.trim())
     if (m === null) continue
     const name = m[1]!
@@ -280,9 +303,28 @@ export function parseRemotes(out: string): GitRemoteInfo[] {
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
+/** 检测仓库进行中的冲突操作（仅存在冲突文件时触发，常态零额外往返） */
+async function detectInProgressOp(runner: GitRunner): Promise<GitInProgressOp | undefined> {
+  const checks: Array<[string, GitInProgressOp]> = [
+    ['MERGE_HEAD', 'merge'],
+    ['REBASE_HEAD', 'rebase'],
+    ['CHERRY_PICK_HEAD', 'cherry-pick'],
+    ['REVERT_HEAD', 'revert']
+  ]
+  for (const [ref, op] of checks) {
+    try {
+      await runner.run(['rev-parse', '-q', '--verify', ref])
+      return op
+    } catch {
+      // 未处于该状态
+    }
+  }
+  return undefined
+}
+
 // ── 执行编排（GitRunner 注入；ipc 组合根按项目分派本地/远程）──────────
 
-/** 当前分支名（detached → `HEAD-detached: <short>` 占位；sort/高亮用） */
+/** 当前分支名（detached → `HEAD (<short>)` 占位；sort/高亮用） */
 export async function gitCurrentBranch(runner: GitRunner): Promise<string> {
   const cur = (await runner.run(currentBranchArgs())).trim()
   if (cur !== '') return cur
@@ -297,12 +339,19 @@ export async function gitRepoStatus(runner: GitRunner, current: string): Promise
     runner.run(stashListArgs()).catch(() => ''),
     runner.run(['status', '--porcelain'])
   ])
+  const wcLines = wcOut.split(/\r?\n/).filter((l) => l.trim() !== '')
+  const conflictCount = wcLines.filter((l) => l.length >= 2 && isConflictXY(l.slice(0, 2))).length
+  const inProgress = conflictCount > 0 ? await detectInProgressOp(runner) : undefined
+  const headSubject = parseHeadSubject(branchOut, current)
   return {
     current,
     branches: parseBranches(branchOut, current),
     remotes: parseRemotes(remoteOut),
     stashes: parseStashList(stashOut),
-    wcCount: wcOut.split('\n').filter((l) => l.trim() !== '').length
+    wcCount: wcLines.length,
+    ...(conflictCount > 0 ? { conflictCount } : {}),
+    ...(inProgress !== undefined ? { inProgress } : {}),
+    ...(headSubject !== undefined ? { headSubject } : {})
   }
 }
 
@@ -404,12 +453,15 @@ export function remoteRemoveArgs(name: string): string[] {
 
 // ── v2.8 Git 工作台 v2：变更暂存 / 取消暂存 / 放弃修改 / 提交 / fetch / revert ──
 
-/** 仓库相对路径校验：非空、无控制字符/通配符/Git pathspec magic、禁止 `.`/`..` 与绝对路径 */
+/**
+ * 仓库相对路径校验：非空、无控制字符/通配符(* ?)/Git pathspec magic(: 开头)、禁止 `.`/`..` 与绝对路径。
+ * 放行 `[` `]` 以兼容 Next.js / SvelteKit 等动态路由文件名（如 `pages/[id].tsx`）。
+ */
 export function isSafeGitPath(p: unknown): p is string {
   if (typeof p !== 'string') return false
   const s = p.trim()
   if (s === '' || s.length > 1024 || /[\x00-\x1f\x7f]/.test(s)) return false
-  if (s === '.' || s.startsWith(':') || /[*?[\]]/.test(s)) return false
+  if (s === '.' || s.startsWith(':') || /[*?]/.test(s)) return false
   if (s.startsWith('/') || s.startsWith('\\') || /^[a-zA-Z]:/.test(s)) return false
   const segs = s.split(/[\\/]/).filter((seg) => seg !== '')
   if (segs.length === 0) return false
@@ -424,8 +476,60 @@ export function unstageArgs(paths?: string[]): string[] {
   return paths !== undefined && paths.length > 0 ? ['reset', 'HEAD', '--', ...paths] : ['reset', 'HEAD', '--']
 }
 
-export function discardArgs(path: string, untracked?: boolean): string[] {
-  return untracked === true ? ['clean', '-fd', '--', path] : ['checkout', '--', path]
+/** 取消暂存执行编排：兼容无 HEAD 的空仓库（自动回退 git rm --cached） */
+export async function gitUnstage(runner: GitRunner, paths?: string[]): Promise<void> {
+  try {
+    await runner.run(unstageArgs(paths))
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (!/HEAD|unborn|bad revision|ambiguous argument/i.test(msg)) throw err
+    if (paths !== undefined && paths.length > 0) {
+      await runner.run(['rm', '--cached', '-r', '--', ...paths])
+    } else {
+      await runner.run(['rm', '--cached', '-r', '.'])
+    }
+  }
+}
+
+export function discardArgs(path: string, untracked?: boolean, staged?: boolean): string[] {
+  if (untracked === true) return ['clean', '-fd', '--', path]
+  if (staged === true) return ['checkout', 'HEAD', '--', path]
+  return ['checkout', '--', path]
+}
+
+/**
+ * 放弃文件修改执行编排：
+ * - 未跟踪 → clean -fd
+ * - 已暂存新增（A）→ 先 rm --cached 再 clean -fd（彻底撤销新文件）
+ * - 已暂存修改/删除 → checkout HEAD --（同时回退 index 与 worktree）
+ * - 未暂存修改/删除 → checkout --
+ */
+export async function gitDiscard(
+  runner: GitRunner,
+  path: string,
+  opts: { untracked?: boolean; staged?: boolean; status?: DiffFileEntry['status'] } = {}
+): Promise<void> {
+  if (opts.untracked === true || opts.status === 'U') {
+    await runner.run(['clean', '-fd', '--', path])
+    return
+  }
+  if (opts.status === 'A') {
+    await runner.run(['rm', '--cached', '-f', '--', path])
+    await runner.run(['clean', '-fd', '--', path]).catch(() => {})
+    return
+  }
+  if (opts.staged === true) {
+    try {
+      await runner.run(['checkout', 'HEAD', '--', path])
+      return
+    } catch {
+      // 空仓库无 HEAD 等回退
+      await runner.run(['rm', '--cached', '-f', '--', path])
+      await runner.run(['clean', '-fd', '--', path]).catch(() => {})
+      return
+    }
+  }
+  await runner.run(['checkout', '--', path])
 }
 
 export function commitArgs(message: string, amend?: boolean): string[] {
@@ -433,12 +537,21 @@ export function commitArgs(message: string, amend?: boolean): string[] {
   return amend === true ? ['commit', '--amend', '-m', trimmed] : ['commit', '-m', trimmed]
 }
 
-export function fetchArgs(prune?: boolean): string[] {
-  return prune === true ? ['fetch', 'origin', '--prune'] : ['fetch', 'origin']
+export function fetchArgs(prune?: boolean, remote?: string): string[] {
+  const target = remote !== undefined && remote !== '' ? remote : '--all'
+  return prune === true ? ['fetch', target, '--prune'] : ['fetch', target]
 }
 
 export function revertArgs(hash: string): string[] {
   return ['revert', '--no-edit', hash]
+}
+
+export function continueOpArgs(kind: GitInProgressOp): string[] {
+  return kind === 'merge' ? ['merge', '--continue'] : [kind, '--continue']
+}
+
+export function abortOpArgs(kind: GitInProgressOp): string[] {
+  return [kind, '--abort']
 }
 
 // ── 子目录多仓库发现与路径校验（multi-repo 非 git 容器项目支持）──────────

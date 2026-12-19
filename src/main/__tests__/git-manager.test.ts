@@ -3,17 +3,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  abortOpArgs,
   branchesArgs,
   commitArgs,
   commitDetailArgs,
   commitNumstatArgs,
   commitFileDiffArgs,
   cherryPickArgs,
+  continueOpArgs,
   createBranchArgs,
   deleteBranchArgs,
   discardArgs,
   discoverLocalGitRepos,
   fetchArgs,
+  gitDiscard,
+  gitUnstage,
   isSafeGitPath,
   isSafeHash,
   isSafeRef,
@@ -25,6 +29,7 @@ import {
   parseBranches,
   parseCommitDetail,
   parseDiscoveredGitRepos,
+  parseHeadSubject,
   parseLog,
   parseNameStatus,
   parseNumstatMap,
@@ -47,6 +52,7 @@ import {
   remoteRemoveArgs,
   mergeStat
 } from '../git-manager'
+import { computeCommitGraphLayout, parseCommitRefs, samePath } from '../../shared/git-graph'
 
 /**
  * v2.2.5 Git 管理纯逻辑：白名单校验 / 输出解析（分支 track、graph 日志、
@@ -73,6 +79,7 @@ describe('v2.2.5 白名单校验', () => {
     expect(isSafeRemoteName('-x')).toBe(false)
     expect(isSafeRemoteUrl('https://github.com/u/r.git')).toBe(true)
     expect(isSafeRemoteUrl('git@github.com:u/r.git')).toBe(true)
+    expect(isSafeRemoteUrl('ubuntu@10.0.0.1:/srv/repo.git')).toBe(true)
     expect(isSafeRemoteUrl('ssh://host/r')).toBe(true)
     expect(isSafeRemoteUrl('file:///etc/passwd')).toBe(false)
     expect(isSafeRemoteUrl('javascript:alert(1)')).toBe(false)
@@ -252,8 +259,9 @@ describe('v2.2.5 命令构造（模式旗标）', () => {
     ])
   })
 
-  it('v2.8 Git 工作台 v2 动作参数构造与安全路径校验', () => {
+  it('v2.8 Git 工作台 v2 动作参数构造与安全路径校验', async () => {
     expect(isSafeGitPath('src/a.ts')).toBe(true)
+    expect(isSafeGitPath('pages/[id].tsx')).toBe(true)
     expect(isSafeGitPath('../secret')).toBe(false)
     expect(isSafeGitPath('/etc/passwd')).toBe(false)
     expect(isSafeGitPath('C:\\win')).toBe(false)
@@ -267,10 +275,70 @@ describe('v2.2.5 命令构造（模式旗标）', () => {
     expect(unstageArgs()).toEqual(['reset', 'HEAD', '--'])
     expect(unstageArgs(['src/a.ts'])).toEqual(['reset', 'HEAD', '--', 'src/a.ts'])
     expect(discardArgs('src/a.ts', false)).toEqual(['checkout', '--', 'src/a.ts'])
+    expect(discardArgs('src/a.ts', false, true)).toEqual(['checkout', 'HEAD', '--', 'src/a.ts'])
     expect(discardArgs('new.txt', true)).toEqual(['clean', '-fd', '--', 'new.txt'])
     expect(commitArgs(' fix: ok ', false)).toEqual(['commit', '-m', 'fix: ok'])
     expect(commitArgs(' fix: amend ', true)).toEqual(['commit', '--amend', '-m', 'fix: amend'])
-    expect(fetchArgs(true)).toEqual(['fetch', 'origin', '--prune'])
+    expect(fetchArgs(true)).toEqual(['fetch', '--all', '--prune'])
+    expect(fetchArgs(true, 'upstream')).toEqual(['fetch', 'upstream', '--prune'])
     expect(revertArgs('abc1234')).toEqual(['revert', '--no-edit', 'abc1234'])
+    expect(continueOpArgs('rebase')).toEqual(['rebase', '--continue'])
+    expect(abortOpArgs('merge')).toEqual(['merge', '--abort'])
+
+    // 空仓库 unstage 自动回退 git rm --cached
+    const seen: string[][] = []
+    await gitUnstage(
+      {
+        async run(args) {
+          seen.push(args)
+          if (args[0] === 'reset') throw new Error("fatal: ambiguous argument 'HEAD'")
+          return ''
+        }
+      },
+      ['new.ts']
+    )
+    expect(seen).toEqual([
+      ['reset', 'HEAD', '--', 'new.ts'],
+      ['rm', '--cached', '-r', '--', 'new.ts']
+    ])
+
+    // 已暂存新增文件 discard → rm --cached + clean -fd
+    const seenDiscard: string[][] = []
+    await gitDiscard(
+      {
+        async run(args) {
+          seenDiscard.push(args)
+          return ''
+        }
+      },
+      'added.ts',
+      { status: 'A', staged: true }
+    )
+    expect(seenDiscard).toEqual([
+      ['rm', '--cached', '-f', '--', 'added.ts'],
+      ['clean', '-fd', '--', 'added.ts']
+    ])
+  })
+
+  it('纯函数图谱与路径工具：本地带斜杠分支不误判远端、headSubject 解析、samePath', () => {
+    const refs = parseCommitRefs(
+      'HEAD -> main, feat/login, origin/main, tag: v1.0',
+      new Set(['main', 'feat/login']),
+      new Set(['origin'])
+    )
+    expect(refs).toEqual([
+      { label: 'HEAD', kind: 'head' },
+      { label: 'main', kind: 'local' },
+      { label: 'feat/login', kind: 'local' },
+      { label: 'origin/main', kind: 'remote' },
+      { label: 'v1.0', kind: 'tag' }
+    ])
+    const layout = computeCommitGraphLayout('* \n|\\')
+    expect(layout.starLane).toBe(0)
+    expect(layout.curves.some((c) => c.dir === 'down' && c.from === 0 && c.to === 1)).toBe(true)
+    expect(
+      parseHeadSubject('refs/heads/main\tmain\torigin/main\t\tabc1234\tfeat: last msg', 'main')
+    ).toBe('feat: last msg')
+    expect(samePath('D:\\Work\\Repo\\', 'd:/work/repo')).toBe(true)
   })
 })

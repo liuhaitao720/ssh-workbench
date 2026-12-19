@@ -339,8 +339,8 @@ export interface FilesBrowseResult {
 export interface DiffFileEntry {
   /** 仓库相对路径（重命名=新路径） */
   path: string
-  /** M=修改 A=新增 D=删除 R=重命名 U=未跟踪 */
-  status: 'M' | 'A' | 'D' | 'R' | 'U'
+  /** M=修改 A=新增 D=删除 R=重命名 U=未跟踪 C=合并冲突 */
+  status: 'M' | 'A' | 'D' | 'R' | 'U' | 'C'
   /** 重命名时的原路径 */
   oldPath?: string
   /** +行数（未跟踪/二进制未知为 undefined） */
@@ -1267,6 +1267,8 @@ export interface GitRepoEntry {
   dir: string
 }
 
+export type GitInProgressOp = 'merge' | 'rebase' | 'cherry-pick' | 'revert'
+
 export interface GitRepoStatus {
   current: string
   detached?: string
@@ -1275,6 +1277,12 @@ export interface GitRepoStatus {
   stashes: GitStashInfo[]
   /** 工作区变更文件数（porcelain 行数） */
   wcCount: number
+  /** 合并/变基/拣选/回滚冲突文件数（porcelain UU/AA/DD/AU/UA/DU/UD） */
+  conflictCount?: number
+  /** 仓库当前进行中的操作（存在 MERGE_HEAD / REBASE_HEAD 等时给出） */
+  inProgress?: GitInProgressOp
+  /** 当前分支最新提交首行（Amend 自动回填用，零额外往返） */
+  headSubject?: string
 }
 
 
@@ -1297,13 +1305,15 @@ export type GitActionPayload =
   | { op: 'remoteAdd'; name: string; url: string }
   | { op: 'remoteSetUrl'; name: string; url: string }
   | { op: 'remoteRemove'; name: string }
-  // v2.8 Git 工作台 v2：变更暂存、取消暂存、放弃修改、提交、fetch、revert
+  // v2.8 Git 工作台 v2：变更暂存、取消暂存、放弃修改、提交、fetch、revert、冲突继续/中止
   | { op: 'stage'; paths?: string[] }
   | { op: 'unstage'; paths?: string[] }
-  | { op: 'discard'; path: string; untracked?: boolean }
+  | { op: 'discard'; path: string; untracked?: boolean; staged?: boolean; status?: DiffFileEntry['status'] }
   | { op: 'commit'; message: string; amend?: boolean }
-  | { op: 'fetch'; prune?: boolean }
+  | { op: 'fetch'; prune?: boolean; remote?: string }
   | { op: 'revert'; hash: string }
+  | { op: 'continueOp'; kind: GitInProgressOp }
+  | { op: 'abortOp'; kind: GitInProgressOp }
 
 export interface StopTaskOptions {
   /**
@@ -1763,7 +1773,13 @@ export interface CWBApi {
    */
   listDiff(projectId: string, cwd?: string): Promise<DiffListResult>
   /** 单文件 diff 详情（U3 统一 diff；binary/truncated 防御位；status 自清单透传） */
-  diffFile(projectId: string, cwd: string, path: string, status: DiffFileEntry['status']): Promise<DiffFileDetail>
+  diffFile(
+    projectId: string,
+    cwd: string,
+    path: string,
+    status: DiffFileEntry['status'],
+    staged?: boolean
+  ): Promise<DiffFileDetail>
   /** 任务结束审查提示（每项目 10 分钟节流；files=0 不推） */
   onReviewHint(cb: (e: ReviewHintEvent) => void): Unsubscribe
   /** T1：上下文交接建议（TokenGovernor）；初始化监听在 store.initListeners */

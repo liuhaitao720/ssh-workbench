@@ -107,19 +107,21 @@ function gitTarget(s: StoreState): string | null {
  * 「没有目标就不动作」写进 when：旧 effect 在这些分支直接 return，连 preventDefault 都不做。
  */
 
-/** Ctrl+Shift+D：未开 = 打开；开着未活跃 = 激活；活跃 = 回任务终端 */
+/** Ctrl+Shift+D：前台（历史或工作区）= 回任务终端；后台/未开 = 跟随当前目标打开或激活 */
 function toggleGitWorkbench(): void {
   const s = useAppStore.getState()
-  if (s.gitPanel === null) {
-    const pid = gitTarget(s)
-    if (pid !== null) s.openGitPanel(pid)
+  if (s.gitActive || s.reviewActive) {
+    // 回终端：有任务切 active（setActive 落 gitActive/reviewActive=false）；无任务直接收起
+    if (s.activeTaskId !== null) s.setActive(s.activeTaskId)
+    else useAppStore.setState({ gitActive: false, reviewActive: false })
     return
   }
-  if (s.gitActive) {
-    // 回终端：有任务切 active（setActive 落 gitActive=false）；无任务直接收起
-    if (s.activeTaskId !== null) s.setActive(s.activeTaskId)
-    else useAppStore.setState({ gitActive: false })
-  } else s.activateGit()
+  const pid = gitTarget(s)
+  if (s.gitPanel !== null && (pid === null || s.gitPanel.projectId === pid)) {
+    s.activateGit()
+  } else if (pid !== null) {
+    s.openGitPanel(pid)
+  }
 }
 
 /** Ctrl+Shift+S：未开 = 打开首个已连接 / 首个连接（零连接进 SSH 视图）；开着未活跃 = 激活；活跃 = 回任务终端 */

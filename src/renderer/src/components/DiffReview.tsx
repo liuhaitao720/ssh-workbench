@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
-import type { DiffHunk } from '../../../shared/types'
-import { useAppStore } from '../store'
+import type { DiffFileEntry, DiffHunk, GitRepoStatus } from '../../../shared/types'
+import { samePath } from '../../../shared/git-graph'
+import { activeMirrorDirOf, useAppStore } from '../store'
 import { useI18n } from '../i18n'
-import { escapeStackSize } from '../hooks/escape-stack'
+import { escapeStackSize, pushEscape } from '../hooks/escape-stack'
 import { focusActiveTerminal } from './TerminalPanel'
 
 /**
@@ -17,10 +18,17 @@ import { focusActiveTerminal } from './TerminalPanel'
  * - Tab 两栏与工具栏轮转；Esc 关闭审查（回上一个任务终端）。
  * hunk 游标为组件本地态（切文件重置为 0）。
  */
-export function DiffReview() {
+export function DiffReview({
+  status,
+  onActionDone
+}: {
+  status?: GitRepoStatus | null
+  onActionDone?: () => void
+} = {}) {
   const t = useI18n()
   const reviewState = useAppStore((s) => s.reviewState)
   const projects = useAppStore((s) => s.projects)
+  const connections = useAppStore((s) => s.connections)
   const selectReviewFile = useAppStore((s) => s.selectReviewFile)
   const refreshReview = useAppStore((s) => s.refreshReview)
   const closeReview = useAppStore((s) => s.closeReview)
@@ -31,6 +39,12 @@ export function DiffReview() {
   const [amend, setAmend] = useState(false)
   const [actBusy, setActBusy] = useState(false)
   const [actNotice, setActNotice] = useState<{ text: string; isErr: boolean } | null>(null)
+  const [pendingDiscard, setPendingDiscard] = useState<{
+    path: string
+    untracked: boolean
+    staged: boolean
+    status: DiffFileEntry['status']
+  } | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const diffRef = useRef<HTMLDivElement>(null)
   const hunkRefs = useRef<Array<HTMLDivElement | null>>([])
@@ -39,21 +53,44 @@ export function DiffReview() {
   const files = reviewState?.files ?? []
   const detail = reviewState?.detail ?? null
   const selected = files.find((f) => f.path === reviewState?.selectedPath) ?? null
+  const selectedSection = reviewState?.selectedSection
+
+  const stagedFiles = useMemo(() => files.filter((f) => f.staged === true), [files])
+  // MM（同时含已暂存与未暂存）文件同时出现在两组，避免未暂存修改被吞掉无法再暂存
+  const unstagedFiles = useMemo(
+    () => files.filter((f) => f.unstaged === true || f.staged !== true),
+    [files]
+  )
+  // 视觉分组顺序（用于键盘上下导航与 UI 一致）
+  const visualRows = useMemo(
+    () => [
+      ...stagedFiles.map((f) => ({ f, section: 'staged' as const })),
+      ...unstagedFiles.map((f) => ({ f, section: 'unstaged' as const }))
+    ],
+    [stagedFiles, unstagedFiles]
+  )
+
+  useEffect(() => {
+    if (pendingDiscard === null) return
+    return pushEscape(() => {
+      if (!actBusy) setPendingDiscard(null)
+    })
+  }, [pendingDiscard, actBusy])
 
   // 首个带详情的文件自动选中（打开/刷新后免一次点击）
   useEffect(() => {
     if (reviewState === null) return
-    if (reviewState.selectedPath === null && files.length > 0) {
-      const first = files.find((f) => f.status !== 'U') ?? files[0]!
-      void selectReviewFile(first.path)
+    if (reviewState.selectedPath === null && visualRows.length > 0) {
+      const first = visualRows.find((r) => r.f.status !== 'U') ?? visualRows[0]!
+      void selectReviewFile(first.f.path, first.section)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅清单到位时补选首文件
-  }, [reviewState?.projectId, reviewState?.cwd, files])
+  }, [reviewState?.projectId, reviewState?.cwd, visualRows])
 
-  // 切文件重置 hunk 游标
+  // 切文件或切分组重置 hunk 游标
   useEffect(() => {
     setHunkIndex(0)
-  }, [reviewState?.selectedPath])
+  }, [reviewState?.selectedPath, reviewState?.selectedSection])
 
   // hunk 跳转：滚到视口中央 + 播报（aria-live 在计数器节点上）。
   // scrollIntoView 可选调用（jsdom 无此 API——测试环境不因缺实现炸树）
@@ -87,13 +124,16 @@ export function DiffReview() {
     if (hunkIndex === -1 && hunkCount > 0) setHunkIndex(hunkCount - 1)
   }, [hunkIndex, hunkCount])
 
-  /** 文件列表键盘：↑/↓ 换文件（跳过未跟踪）、Home/End 首末 */
+  /** 文件列表键盘：按 UI 视觉分组顺序 ↑/↓ 换文件（跳过未跟踪）、Home/End 首末 */
   const onListKeyDown = (e: ReactKeyboardEvent): void => {
-    const cur = files.findIndex((f) => f.path === reviewState?.selectedPath)
+    const cur = visualRows.findIndex(
+      (r) => r.f.path === reviewState?.selectedPath && (selectedSection === undefined || r.section === selectedSection)
+    )
     const step = (dir: 1 | -1, from?: number): void => {
-      for (let i = (from ?? cur) + dir; i >= 0 && i < files.length; i += dir) {
-        if (files[i]!.status !== 'U') {
-          void selectReviewFile(files[i]!.path)
+      for (let i = (from ?? cur) + dir; i >= 0 && i < visualRows.length; i += dir) {
+        const row = visualRows[i]!
+        if (row.f.status !== 'U') {
+          void selectReviewFile(row.f.path, row.section)
           return
         }
       }
@@ -109,7 +149,7 @@ export function DiffReview() {
       step(1, -1)
     } else if (e.key === 'End') {
       e.preventDefault()
-      step(-1, files.length)
+      step(-1, visualRows.length)
     }
   }
 
@@ -164,12 +204,13 @@ export function DiffReview() {
   )
 
   if (reviewState === null) return null
-  const isWorktree = reviewState.cwd !== project?.dir
+  const activeMirrorDir = activeMirrorDirOf(connections, project)
+  const defaultDir = activeMirrorDir ?? project?.dir
+  const isWorktree = defaultDir !== undefined && !samePath(reviewState.cwd, defaultDir)
   const title = `${project?.name ?? ''}${isWorktree ? ' · worktree' : ''}`
-  const repoArg = project !== undefined && reviewState.cwd !== project.dir ? reviewState.cwd : undefined
-  const stagedFiles = files.filter((f) => f.staged === true)
-  // MM（同时含已暂存与未暂存）文件同时出现在两组，避免未暂存修改被吞掉无法再暂存
-  const unstagedFiles = files.filter((f) => f.unstaged === true || f.staged !== true)
+  // 模式 L 下若审查的是远端 project.dir（cwd ≠ mirrorDir），必须显式带 repoArg，防止 gitAction 错落本地镜像仓
+  const repoArg =
+    defaultDir !== undefined && !samePath(reviewState.cwd, defaultDir) ? reviewState.cwd : undefined
 
   const runDiffGit = async (
     action: Parameters<typeof window.cwb.gitAction>[1],
@@ -188,6 +229,7 @@ export function DiffReview() {
       }
       if (okText !== undefined) setActNotice({ text: okText, isErr: false })
       await refreshReview()
+      onActionDone?.()
       window.dispatchEvent(new CustomEvent('cwb-git-refresh'))
       return true
     } catch (err) {
@@ -213,56 +255,75 @@ export function DiffReview() {
     setCommitMsg('')
     setAmend(false)
     if (andPush) {
-      await runDiffGit({ op: 'push' }, t('git.actionOk'))
+      const cur = status?.current ?? ''
+      const curInfo = status?.branches.find((b) => b.name === cur)
+      const firstRemote = status?.remotes[0]?.name
+      const needUpstream = curInfo !== undefined && curInfo.upstream === undefined && firstRemote !== undefined && cur !== ''
+      await runDiffGit(
+        needUpstream
+          ? { op: 'push', remote: firstRemote, branch: cur, setUpstream: true }
+          : { op: 'push' },
+        t('git.actionOk')
+      )
     }
   }
 
-  const renderFileRow = (f: (typeof files)[number], i: number, section: 'staged' | 'unstaged') => (
-    <div
-      key={`${section}:${f.path}`}
-      className={`diff-file-wrap${f.path === reviewState.selectedPath ? ' selected' : ''}`}
-    >
-      <button
-        type="button"
-        role="option"
-        aria-selected={f.path === reviewState.selectedPath}
-        className={`diff-file-row${f.path === reviewState.selectedPath ? ' selected' : ''}`}
-        data-diff-file={i}
-        data-status={f.status}
-        title={f.oldPath !== undefined ? `${f.oldPath} → ${f.path}` : f.path}
-        onClick={() => void selectReviewFile(f.path)}
+  const isRowSelected = (path: string, section: 'staged' | 'unstaged'): boolean =>
+    path === reviewState.selectedPath && (selectedSection === undefined || selectedSection === section)
+
+  const renderFileRow = (f: (typeof files)[number], i: number, section: 'staged' | 'unstaged') => {
+    const rowSel = isRowSelected(f.path, section)
+    return (
+      <div
+        key={`${section}:${f.path}`}
+        className={`diff-file-wrap${rowSel ? ' selected' : ''}`}
       >
-        <span className="diff-status-chip" data-status={f.status} aria-hidden="true">
-          {f.status === 'U' ? '?' : f.status}
-        </span>
-        <span className="diff-file-path">
-          {basePath(f.path)}
-          <span className="diff-file-dir">{dirPath(f.path)}</span>
-        </span>
-        {(f.add !== undefined || f.del !== undefined) && (
-          <span className="diff-file-counts">
-            <span className="diff-add">{f.add !== undefined ? `+${f.add}` : ''}</span>{' '}
-            <span className="diff-del">{f.del !== undefined ? `−${f.del}` : ''}</span>
+        <button
+          type="button"
+          role="option"
+          aria-selected={rowSel}
+          className={`diff-file-row${rowSel ? ' selected' : ''}`}
+          data-diff-file={i}
+          data-status={f.status}
+          title={f.oldPath !== undefined ? `${f.oldPath} → ${f.path}` : f.path}
+          onClick={() => void selectReviewFile(f.path, section)}
+        >
+          <span className="diff-status-chip" data-status={f.status} aria-hidden="true">
+            {f.status === 'U' ? '?' : f.status}
           </span>
-        )}
-      </button>
-      <button
-        type="button"
-        className="diff-stage-btn"
-        disabled={actBusy}
-        title={section === 'staged' ? t('git.v2.unstageOne') : t('git.v2.stageOne')}
-        aria-label={section === 'staged' ? t('git.v2.unstageOne') : t('git.v2.stageOne')}
-        onClick={(e) => {
-          e.stopPropagation()
-          void runDiffGit(
-            section === 'staged' ? { op: 'unstage', paths: [f.path] } : { op: 'stage', paths: [f.path] }
-          )
-        }}
-      >
-        {section === 'staged' ? '−' : '+'}
-      </button>
-    </div>
-  )
+          <span className="diff-file-path">
+            {basePath(f.path)}
+            <span className="diff-file-dir">{dirPath(f.path)}</span>
+          </span>
+          {(f.add !== undefined || f.del !== undefined) && (
+            <span className="diff-file-counts">
+              <span className="diff-add">{f.add !== undefined ? `+${f.add}` : ''}</span>{' '}
+              <span className="diff-del">{f.del !== undefined ? `−${f.del}` : ''}</span>
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          className="diff-stage-btn"
+          disabled={actBusy}
+          title={section === 'staged' ? t('git.v2.unstageOne') : t('git.v2.stageOne')}
+          aria-label={section === 'staged' ? t('git.v2.unstageOne') : t('git.v2.stageOne')}
+          onClick={(e) => {
+            e.stopPropagation()
+            void runDiffGit(
+              section === 'staged' ? { op: 'unstage', paths: [f.path] } : { op: 'stage', paths: [f.path] }
+            )
+          }}
+        >
+          {section === 'staged' ? '−' : '+'}
+        </button>
+      </div>
+    )
+  }
+
+  const selectedIsStagedView =
+    selected !== null &&
+    (selectedSection === 'staged' || (selectedSection === undefined && selected.staged === true && selected.unstaged !== true))
 
   return (
     <div className="diff-review" data-testid="diff-review" role="region" aria-label={t('review.title')}>
@@ -393,7 +454,13 @@ export function DiffReview() {
                 <input
                   type="checkbox"
                   checked={amend}
-                  onChange={(e) => setAmend(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked
+                    setAmend(checked)
+                    if (checked && commitMsg.trim() === '' && status?.headSubject !== undefined) {
+                      setCommitMsg(status.headSubject)
+                    }
+                  }}
                 />
                 {t('git.v2.amend')}
               </label>
@@ -451,11 +518,14 @@ export function DiffReview() {
                   type="button"
                   className="btn small danger"
                   disabled={actBusy}
-                  onClick={() => {
-                    if (window.confirm(t('git.v2.discardConfirm', { path: selected.path }))) {
-                      void runDiffGit({ op: 'discard', path: selected.path, untracked: true })
-                    }
-                  }}
+                  onClick={() =>
+                    setPendingDiscard({
+                      path: selected.path,
+                      untracked: true,
+                      staged: false,
+                      status: selected.status
+                    })
+                  }
                 >
                   {t('git.v2.discard')}
                 </button>
@@ -463,11 +533,6 @@ export function DiffReview() {
             </div>
           ) : reviewState.detailLoading ? (
             <div className="diff-empty">{t('common.detecting')}</div>
-          ) : detail === null || detail.hunks.length === 0 ? (
-            <div className="diff-empty">
-              <p className="mono">{selected.path}</p>
-              <p>{detail?.binary === true ? t('review.binary') : t('review.noChanges')}</p>
-            </div>
           ) : (
             <>
               <div className="diff-file-header mono" title={selected.path}>
@@ -476,7 +541,7 @@ export function DiffReview() {
                   <span className="diff-add">+{selected.add ?? 0}</span>{' '}
                   <span className="diff-del">−{selected.del ?? 0}</span>
                 </span>
-                {detail.truncated && <span className="diff-truncated">{t('review.truncated')}</span>}
+                {detail?.truncated === true && <span className="diff-truncated">{t('review.truncated')}</span>}
                 <span style={{ flex: 1 }} />
                 <button
                   type="button"
@@ -484,43 +549,98 @@ export function DiffReview() {
                   disabled={actBusy}
                   onClick={() =>
                     void runDiffGit(
-                      selected.staged === true
+                      selectedIsStagedView
                         ? { op: 'unstage', paths: [selected.path] }
                         : { op: 'stage', paths: [selected.path] }
                     )
                   }
                 >
-                  {selected.staged === true ? t('git.v2.unstageOne') : t('git.v2.stageOne')}
+                  {selectedIsStagedView ? t('git.v2.unstageOne') : t('git.v2.stageOne')}
                 </button>
                 <button
                   type="button"
                   className="btn btn-mini danger"
                   disabled={actBusy}
-                  onClick={() => {
-                    if (window.confirm(t('git.v2.discardConfirm', { path: selected.path }))) {
-                      void runDiffGit({ op: 'discard', path: selected.path, untracked: selected.status === 'U' })
-                    }
-                  }}
+                  onClick={() =>
+                    setPendingDiscard({
+                      path: selected.path,
+                      untracked: selected.status === 'U',
+                      staged: selectedIsStagedView,
+                      status: selected.status
+                    })
+                  }
                 >
                   {t('git.v2.discard')}
                 </button>
               </div>
-              <div className="diff-lines mono">
-                {detail.hunks.map((h, hi) => (
-                  <HunkBlock
-                    key={hi}
-                    hunk={h}
-                    active={hi === hunkIndex}
-                    refEl={(el) => {
-                      hunkRefs.current[hi] = el
-                    }}
-                  />
-                ))}
-              </div>
+              {detail === null || detail.hunks.length === 0 ? (
+                <div className="diff-empty">
+                  <p>{detail?.binary === true ? t('review.binary') : t('review.noChanges')}</p>
+                </div>
+              ) : (
+                <div className="diff-lines mono">
+                  {detail.hunks.map((h, hi) => (
+                    <HunkBlock
+                      key={hi}
+                      hunk={h}
+                      active={hi === hunkIndex}
+                      refEl={(el) => {
+                        hunkRefs.current[hi] = el
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
             </>
           )}
         </div>
       </div>
+
+      {/* 受控放弃修改确认弹窗（替代 window.confirm，不阻塞渲染进程且适配可移植宿主） */}
+      {pendingDiscard !== null && (
+        <div
+          className="git-dialog-overlay"
+          role="dialog"
+          aria-label={t('git.v2.discard')}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !actBusy) setPendingDiscard(null)
+          }}
+        >
+          <div className="git-dialog-card">
+            <p className="git-dialog-title">{t('git.v2.discard')}</p>
+            <p className="git-dialog-hint">{t('git.v2.discardConfirm', { path: pendingDiscard.path })}</p>
+            <div className="git-dialog-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={actBusy}
+                onClick={() => setPendingDiscard(null)}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                disabled={actBusy}
+                data-testid="diff-discard-confirm"
+                onClick={() => {
+                  const target = pendingDiscard
+                  setPendingDiscard(null)
+                  void runDiffGit({
+                    op: 'discard',
+                    path: target.path,
+                    untracked: target.untracked,
+                    staged: target.staged,
+                    status: target.status
+                  })
+                }}
+              >
+                {t('git.v2.discard')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* hunk 计数器（可点 ‹ ›；aria-live 播报跳转） */}
       {selected !== null && selected.status !== 'U' && hunkCount > 0 && (

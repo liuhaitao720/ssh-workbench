@@ -445,14 +445,10 @@ const api: CWBApi = {
   // v2.0.2 git diff 审查
   listDiff: (projectId, cwd) =>
     ipcRenderer.invoke(IpcChannels.DiffList, projectId, cwd) as Promise<DiffListResult>,
-  diffFile: (projectId, cwd, path, status) =>
-    ipcRenderer.invoke(
-      IpcChannels.DiffFile,
-      projectId,
-      cwd,
-      path,
-      status
-    ) as Promise<DiffFileDetail>,
+  diffFile: (projectId, cwd, path, status, staged) =>
+    staged === undefined
+      ? (ipcRenderer.invoke(IpcChannels.DiffFile, projectId, cwd, path, status) as Promise<DiffFileDetail>)
+      : (ipcRenderer.invoke(IpcChannels.DiffFile, projectId, cwd, path, status, staged) as Promise<DiffFileDetail>),
   onReviewHint: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, hint: ReviewHintEvent): void => cb(hint)
     ipcRenderer.on(IpcChannels.ReviewHint, listener)
